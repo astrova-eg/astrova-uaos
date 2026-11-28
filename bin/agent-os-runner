@@ -1,0 +1,75 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+foreach ([__DIR__ . '/../vendor/autoload.php', dirname(__DIR__, 3) . '/autoload.php'] as $candidate) {
+    if (is_file($candidate)) {
+        require_once $candidate;
+        break;
+    }
+}
+
+use UniversalAgentOS\Contracts\Adapters\AdapterLifecycleTerminatorInterface;
+use UniversalAgentOS\Contracts\PathResolverInterface;
+use UniversalAgentOS\Runtime\Bootstrap\UaosRuntimeFactory;
+use UniversalAgentOS\Runtime\Bridge\RunnerBridgeServer;
+use UniversalAgentOS\Runtime\Orchestrator;
+use UniversalAgentOS\Runtime\RunStateRepository;
+use UniversalAgentOS\Security\Canonical\PlatformGuard;
+use UniversalAgentOS\Security\Keys\M2mHmacKeyProvider;
+
+PlatformGuard::assert64BitAndExtensions();
+
+$opts = [];
+foreach (array_slice($argv, 1) as $arg) {
+    if (str_starts_with($arg, '--')) {
+        $parts = explode('=', substr($arg, 2), 2);
+        $opts[$parts[0]] = $parts[1] ?? true;
+    }
+}
+$root = isset($opts['root']) && is_string($opts['root']) ? $opts['root'] : (string)getcwd();
+$ipcDir = isset($opts['ipc-dir']) && is_string($opts['ipc-dir']) ? $opts['ipc-dir'] : null;
+$allowedSids = isset($opts['allowed-sids']) && is_string($opts['allowed-sids']) ? array_filter(array_map('trim', explode(',', $opts['allowed-sids']))) : null;
+
+$container = (new UaosRuntimeFactory())->createContainer('runner', $root, array_filter(['program_data_base_dir' => $opts['program-data'] ?? null]));
+/** @var PathResolverInterface $resolver */
+$resolver = $container->get(PathResolverInterface::class);
+
+if (isset($opts['worker'])) {
+    $in = fopen('php://stdin', 'rb');
+    $out = fopen('php://stdout', 'wb');
+    $lenBin = is_resource($in) ? fread($in, 4) : '';
+    $sidLen = is_string($lenBin) && strlen($lenBin) === 4 ? (int)unpack('N', $lenBin)[1] : 0;
+    if ($sidLen <= 0 || $sidLen > 256 || !is_resource($in) || !is_resource($out)) {
+        exit(2);
+    }
+    $callerSid = (string)fread($in, $sidLen);
+    $rawFrame = (string)stream_get_contents($in);
+    $server = new RunnerBridgeServer(
+        $container->get(Orchestrator::class),
+        $container->get(RunStateRepository::class),
+        $container->get(AdapterLifecycleTerminatorInterface::class),
+        new M2mHmacKeyProvider($resolver, $ipcDir),
+        $container->get(PDO::class),
+        allowedCallerSids: $allowedSids
+    );
+    fwrite($out, $server->handleRawFrame($rawFrame, $callerSid));
+    fflush($out);
+    $container->shutdown();
+    exit(0);
+}
+
+if (isset($opts['serve'])) {
+    $pipeExe = __DIR__ . '/win32/uaos-win32-pipe.exe';
+    $pipeName = '\\\\.\\pipe\\uaos-runner-' . $resolver->getProjectHash();
+    $workerArgs = escapeshellarg(__FILE__) . ' --worker --root=' . escapeshellarg($resolver->getProjectRootDir());
+    $cmd = [$pipeExe, 'serve', '--pipe=' . $pipeName, '--worker-exe=' . PHP_BINARY, '--worker-args-b64=' . base64_encode($workerArgs), '--max-workers=' . (int)($opts['max-workers'] ?? 8)];
+    $cmd[] = ($allowedSids !== null && $allowedSids !== []) ? '--allowed-sids=' . implode(',', $allowedSids) : '--allow-current-user';
+    $proc = proc_open($cmd, [0 => STDIN, 1 => STDOUT, 2 => STDERR], $pipes, null, null, ['bypass_shell' => true]);
+    exit(is_resource($proc) ? proc_close($proc) : 1);
+}
+
+$container->shutdown();
+fwrite(STDOUT, "UAOS Runner Service Daemon ready (role=runner, project_hash=" . $resolver->getProjectHash() . ")\n");
+exit(0);

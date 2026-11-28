@@ -43,7 +43,7 @@ class RdeiPhase47ClosureVerificationTest
         try {
             $resolver = new PathResolver(projectRootDir: $tmpDir);
             $repo = new ResearchDossierRepository(storageDir: $tmpDir . DIRECTORY_SEPARATOR . 'research');
-            $evidence = new EvidenceCollector($resolver);
+            $evidence = new EvidenceCollector($resolver, new \UniversalAgentOS\Audit\JsonlAuditLogWriter($resolver));
             $verifier = new Gate0ClearanceVerifier($repo, $resolver, $evidence);
 
             $retrievalProvider = new class implements RetrievalProviderInterface {
@@ -92,23 +92,40 @@ class RdeiPhase47ClosureVerificationTest
 
     private static function verifyEndToEndLifecycle(Orchestrator $orchestrator, ResearchDossierRepository $repo): void
     {
-        $sourceDef = new SourceDefinition(
-            sourceId: 'SRC-P47-01',
-            officialName: 'Authoritative Security Manual',
+        $verifiedAt = gmdate('Y-m-d\TH:i:s\Z', time() - 3600);
+        $makeSource = static fn (string $id, string $org): SourceDefinition => new SourceDefinition(
+            sourceId: $id,
+            officialName: "Authoritative Security Manual ({$org})",
             description: 'Zero trust architecture guidance',
-            owner: ['entity_name' => 'Security Standards Group', 'entity_type' => 'Standard Body'],
-            canonicalUrl: 'https://security.example.org/spec',
+            owner: ['entity_name' => $org, 'institution_name' => $org, 'entity_type' => 'Standard Body'],
+            canonicalUrl: "https://{$id}.example.org/spec",
             domains: ['F'],
             subdomains: ['F.01'],
-            authorityTier: 1
+            authorityTier: 1,
+            accessMechanisms: [['mechanism_type' => 'http', 'endpoint_url' => "https://{$id}.example.org/spec", 'is_active' => true, 'verification_status' => 'fully_tested', 'evidence_reference' => "Manual {$org} v1", 'verified_at' => $verifiedAt]],
+            lastVerifiedAt: $verifiedAt,
+            classificationEvidence: "Official specification by {$org}",
+            verificationProfile: ['endpoint_verified' => true, 'connectivity_tested' => true]
         );
+        $sources = [
+            $makeSource('src-p47-01', 'NIST Working Group'),
+            $makeSource('src-p47-02', 'IETF Security Directorate'),
+            $makeSource('src-p47-03', 'OWASP Foundation'),
+            $makeSource('src-p47-04', 'PHP Cryptography Board'),
+        ];
 
         $task = new TaskEnvelope(
             taskId: 'TASK-P47-LIFECYCLE-01',
             taskPrompt: 'Implement cryptographic signature validation pipeline',
             agentId: null,
             stage: 10,
-            metadata: ['sources' => [$sourceDef]]
+            metadata: [
+                'sources' => $sources,
+                'comparison_evidence' => [
+                    'solution_a' => ['security_posture' => ['score' => 0.94, 'nature' => 'VERIFIED_FACT', 'evidence_references' => ['src-p47-01', 'src-p47-02']]],
+                    'solution_b' => ['security_posture' => ['score' => 0.84, 'nature' => 'SOURCED_CLAIM', 'evidence_references' => ['src-p47-03', 'src-p47-04']]],
+                ],
+            ]
         );
 
         $plan = $orchestrator->planTask($task);
@@ -117,9 +134,9 @@ class RdeiPhase47ClosureVerificationTest
         Assert::assertStringContains('SECTION 2.6: VERIFIED RESEARCH & TECHNICAL EVIDENCE', (string)$plan['compiled_prompt'], 'P4.7: Prompt contains Section 2.6');
 
         $result = $orchestrator->execute($task);
-        Assert::assertEquals('SUCCESS', $result->status, 'P4.7: Task executes successfully');
-        Assert::assertEquals(0, $result->exitCode, 'P4.7: Exit code 0');
-        Assert::assertStringContains('successfully planned and dispatched', $result->output, 'P4.7: Dispatch boundary reached');
+        Assert::assertEquals('AWAITING_GATE4', $result->status, 'P4.7: Stage 10 without Gate 4 token halts cleanly at AWAITING_GATE4');
+        Assert::assertEquals(3, $result->exitCode, 'P4.7: Exit code 3 for AWAITING_GATE4');
+        Assert::assertFalse(str_contains($result->output, 'successfully planned and dispatched'), 'P4.7: Legacy fake stub removed');
 
         $dossier = $plan['research_dossier'];
         Assert::assertTrue($dossier instanceof ResearchDossier, 'P4.7: Real ResearchDossier created');
@@ -251,54 +268,90 @@ class RdeiPhase47ClosureVerificationTest
 
     private static function verifyArtisanCommandIntegration(string $tmpDir): void
     {
-        // 1. Standalone fallback mode (L0 exempt)
-        $cmdL0 = new class(['prompt' => 'Fix typo in docblock comment', 'stage' => 1]) extends AgentOsRunCommand {
-            public function __construct(private array $optionsMap) {}
-            public function option(?string $key = null): mixed { return $this->optionsMap[$key] ?? null; }
-        };
-        $codeL0 = $cmdL0->handle();
-        Assert::assertEquals(0, $codeL0, 'P4.7: Artisan command succeeds for L0 task in standalone fallback');
+        $uaosRoot = str_replace('\\', '/', dirname(__DIR__, 2));
+        $laravelAutoload = getenv('UAOS_LARAVEL_VENDOR_AUTOLOAD') ?: 'C:/laragon/www/project/vendor/autoload.php';
+        Assert::assertTrue(file_exists($laravelAutoload), 'Real Laravel autoload available for RDEI Artisan command check');
+        if (!is_file($tmpDir . DIRECTORY_SEPARATOR . 'index.php')) {
+            file_put_contents($tmpDir . DIRECTORY_SEPARATOR . 'index.php', "<?php\ndeclare(strict_types=1);\n");
+        }
+        $script = <<<'PHP'
+require '__LARAVEL_AUTOLOAD__';
+require '__UAOS_ROOT__/vendor/autoload.php';
+putenv('AGENT_OS_PROJECT_ROOT=' . '__TMP__');
+$buf = new \Symfony\Component\Console\Output\BufferedOutput();
+$in = new \Symfony\Component\Console\Input\ArrayInput([]);
+$out = new \Illuminate\Console\OutputStyle($in, $buf);
 
-        // 2. Standalone fallback mode (L2 blocked)
-        $cmdL2 = new class(['prompt' => 'Architect microservices distributed queue', 'stage' => 2]) extends AgentOsRunCommand {
-            public function __construct(private array $optionsMap) {}
-            public function option(?string $key = null): mixed { return $this->optionsMap[$key] ?? null; }
-        };
-        $codeL2 = $cmdL2->handle();
-        Assert::assertEquals(2, $codeL2, 'P4.7: Artisan command returns exit code 2 (BLOCKED) for L2 task without research');
+$cmdL0 = new class(['prompt' => 'Fix typo in docblock comment', 'stage' => 1], $out) extends \UniversalAgentOS\Laravel\Commands\AgentOsRunCommand {
+    public function __construct(private array $optionsMap, $out) { $this->output = $out; }
+    public function option($key = null) { return $this->optionsMap[$key] ?? null; }
+};
+$codeL0 = $cmdL0->handle();
+
+$cmdS10 = new class(['prompt' => 'Fix typo in docblock comment', 'stage' => 10], $out) extends \UniversalAgentOS\Laravel\Commands\AgentOsRunCommand {
+    public function __construct(private array $optionsMap, $out) { $this->output = $out; }
+    public function option($key = null) { return $this->optionsMap[$key] ?? null; }
+};
+$codeS10 = $cmdS10->handle();
+
+$cmdL2 = new class(['prompt' => 'Architect microservices distributed queue', 'stage' => 2], $out) extends \UniversalAgentOS\Laravel\Commands\AgentOsRunCommand {
+    public function __construct(private array $optionsMap, $out) { $this->output = $out; }
+    public function option($key = null) { return $this->optionsMap[$key] ?? null; }
+};
+$codeL2 = $cmdL2->handle();
+echo "L0={$codeL0};S10={$codeS10};L2={$codeL2}|" . $buf->fetch();
+PHP;
+        $code = str_replace(['__LARAVEL_AUTOLOAD__', '__UAOS_ROOT__', '__TMP__'], [str_replace('\\', '/', $laravelAutoload), $uaosRoot, str_replace('\\', '/', $tmpDir)], $script);
+        $proc = proc_open([PHP_BINARY, '-r', $code], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $uaosRoot, null, ['bypass_shell' => true]);
+        $out = is_resource($proc) ? trim((string)stream_get_contents($pipes[1])) : '';
+        $err = is_resource($proc) ? trim((string)stream_get_contents($pipes[2])) : '';
+        if (is_resource($proc)) { fclose($pipes[0]); fclose($pipes[1]); fclose($pipes[2]); proc_close($proc); }
+        Assert::assertStringContains('L0=0;S10=3;L2=2|', $out, "P4.7: Real Laravel Artisan command integration failed: {$out} {$err}");
+        Assert::assertFalse(str_contains($out, 'successfully planned and dispatched'), 'P4.7: Artisan run never returns legacy stub string');
     }
 
     private static function verifyCliSubprocessExecution(): void
     {
         $php = PHP_BINARY;
         $bin = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'bin' . DIRECTORY_SEPARATOR . 'agent-os';
+        $cliTmp = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'uaos_p47_cli_' . bin2hex(random_bytes(4));
+        mkdir($cliTmp . '/.agent-os/state', 0755, true);
+        file_put_contents($cliTmp . '/composer.json', '{}');
+        $prevEnv = getenv('AGENT_OS_PROJECT_ROOT');
+        putenv('AGENT_OS_PROJECT_ROOT=' . $cliTmp);
+        try {
+            // Stage 10 without Gate 4 signature halts cleanly at AWAITING_GATE4
+            $outS10 = shell_exec("\"{$php}\" \"{$bin}\" run --task=CLI-S10 --prompt=\"Fix typo in docblock comment\" --stage=10 2>&1");
+            Assert::assertStringContains('awaiting Gate 4', (string)$outS10, 'P4.7: CLI pauses Stage 10 cleanly at AWAITING_GATE4');
+            Assert::assertFalse(str_contains((string)$outS10, 'successfully planned and dispatched'), 'P4.7: CLI never returns fake stub');
 
-        // L0 trivial task succeeds
-        $outL0 = shell_exec("\"{$php}\" \"{$bin}\" run --task=\"Fix typo in docblock comment\" 2>&1");
-        Assert::assertStringContains('successfully planned and dispatched', (string)$outL0, 'P4.7: CLI executes L0 task successfully');
-
-        // L2 task without research fails closed
-        $outL2 = shell_exec("\"{$php}\" \"{$bin}\" run --task=\"Architect distributed gateway\" 2>&1");
-        Assert::assertStringContains('failed Gate 0 research clearance', (string)$outL2, 'P4.7: CLI blocks L2 task without research');
-        Assert::assertFalse(str_contains((string)$outL2, 'successfully planned and dispatched'), 'P4.7: CLI dispatch suppressed');
+            // L2 task without research fails closed
+            $outL2 = shell_exec("\"{$php}\" \"{$bin}\" run --task=CLI-L2 --prompt=\"Architect distributed gateway\" --stage=2 2>&1");
+            Assert::assertStringContains('failed Gate 0 research clearance', (string)$outL2, 'P4.7: CLI blocks L2 task without research');
+            Assert::assertFalse(str_contains((string)$outL2, 'successfully planned and dispatched'), 'P4.7: CLI dispatch suppressed');
+        } finally {
+            putenv($prevEnv === false ? 'AGENT_OS_PROJECT_ROOT' : 'AGENT_OS_PROJECT_ROOT=' . $prevEnv);
+            self::recursiveRemove($cliTmp);
+        }
     }
 
     private static function verifyServiceProviderBootRegistration(): void
     {
-        $registeredCommands = [];
-        $app = new class {
-            public function runningInConsole(): bool { return true; }
-        };
-
-        $provider = new class($app, $registeredCommands) extends UniversalAgentOSServiceProvider {
-            /** @param array<int, class-string> $ref */
-            public function __construct(mixed $app, private array &$ref) { parent::__construct($app); }
-            public function commands(array $commands): void { $this->ref = $commands; }
-        };
-
-        $provider->boot();
-        Assert::assertCount(4, $registeredCommands, 'P4.7: Provider boot registers exactly 4 console commands');
-        Assert::assertTrue(in_array(AgentOsRunCommand::class, $registeredCommands, true), 'P4.7: AgentOsRunCommand registered');
+        $uaosRoot = str_replace('\\', '/', dirname(__DIR__, 2));
+        $laravelAutoload = getenv('UAOS_LARAVEL_VENDOR_AUTOLOAD') ?: 'C:/laragon/www/project/vendor/autoload.php';
+        $code = "require '" . str_replace('\\', '/', $laravelAutoload) . "'; require '{$uaosRoot}/vendor/autoload.php'; "
+            . '$registeredCommands = []; '
+            . '$app = new class { public function runningInConsole(): bool { return true; } }; '
+            . '$provider = new class($app, $registeredCommands) extends \UniversalAgentOS\Laravel\UniversalAgentOSServiceProvider { '
+            . 'public function __construct(mixed $app, private array &$ref) { parent::__construct($app); } '
+            . 'public function commands($commands): void { $this->ref = is_array($commands) ? $commands : func_get_args(); } '
+            . '}; $provider->boot(); '
+            . 'echo count($registeredCommands) . "|" . (in_array(\UniversalAgentOS\Laravel\Commands\AgentOsRunCommand::class, $registeredCommands, true) ? "Y" : "N");';
+        $proc = proc_open([PHP_BINARY, '-r', $code], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $uaosRoot, null, ['bypass_shell' => true]);
+        $out = is_resource($proc) ? trim((string)stream_get_contents($pipes[1])) : '';
+        $err = is_resource($proc) ? trim((string)stream_get_contents($pipes[2])) : '';
+        if (is_resource($proc)) { fclose($pipes[0]); fclose($pipes[1]); fclose($pipes[2]); proc_close($proc); }
+        Assert::assertEquals('7|Y', $out, "P4.7: Real Laravel ServiceProvider boot registration failed: {$out} {$err}");
     }
 
     private static function recursiveRemove(string $dir): void

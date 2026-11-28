@@ -1,0 +1,38 @@
+{
+  "schema_version": "1.0",
+  "manifest_type": "tier_c_host_baseline_template",
+  "decisions": {
+    "HD-01": "uaos_audit_plus_remote_worm",
+    "HD-02": "offline_hardware_token_ed25519",
+    "HD-03": "per_project_windows_services_uaos_runner_and_uaos_audit",
+    "HD-04": "ORCH-001",
+    "HD-05": "strict_sync_stage_10_plus",
+    "HD-06": "remediation_pr_plus_signed_semver_tag",
+    "HD-07": "v1.0.0_provisional_dev_only"
+  },
+  "windows_dev_host_topology": {
+    "service_templates": [
+      "uaos-runner-<projhash>",
+      "uaos-audit-<projhash>"
+    ],
+    "excluded_from_runner_read": [
+      ".env",
+      ".env.*",
+      "storage/oauth-*.key"
+    ]
+  },
+  "production_runtime_contract": {
+    "composer_placement": "require-dev",
+    "bootstrap_providers_allowed": false,
+    "linux_docker_no_dev_compatible": true,
+    "windows_host_dependencies_forbidden_in_prod": true,
+    "excluded_deploy_paths": [
+      ".agent-os/",
+      ".agents/",
+      "AGENTS.md",
+      "CLAUDE.md",
+      ".uaos/",
+      "bin/win32/*.exe"
+    ]
+  }
+}

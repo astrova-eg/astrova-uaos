@@ -18,7 +18,10 @@ class OrchestratorTest
 {
     public static function run(): void
     {
-        $resolver = new PathResolver();
+        $tmpDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'uaos_orch_unit_' . bin2hex(random_bytes(4));
+        mkdir($tmpDir . '/.agent-os/audit/runs', 0755, true);
+        try {
+        $resolver = new PathResolver(projectRootDir: $tmpDir);
 
         $clearedEngine = new class implements ResearchEngineInterface {
             public function conductResearch(ResearchRequest $request): ResearchDossier {
@@ -48,9 +51,11 @@ class OrchestratorTest
         Assert::assertStringContains('SECTION 1: SHARED AGENT GOVERNANCE CORE', $plan['compiled_prompt'], "Compiled prompt has Section 1");
         Assert::assertStringContains('SECTION 2.5: ACTIVE PROJECT TECHNOLOGY PROFILE', $plan['compiled_prompt'], "Compiled prompt has Section 2.5");
 
+        // Unwired Orchestrator (lacking GateCoordinator & VerificationRunner) MUST fail closed rather than faking success
         $execResult = $orchestrator->execute($task);
-        Assert::assertTrue($execResult->isSuccess(), "Orchestrator execution returned success");
-        Assert::assertEquals(0, $execResult->exitCode, "Exit code is 0");
+        Assert::assertFalse($execResult->isSuccess(), "Unwired Orchestrator execution does not return fake success");
+        Assert::assertEquals('BLOCKED', $execResult->status, "Unwired Orchestrator returns BLOCKED when gates/verification unwired");
+        Assert::assertEquals(2, $execResult->exitCode, "Unwired execution exit code is 2");
 
         // Verification: missing research engine fails closed for tasks requiring research
         $unwiredOrchestrator = new Orchestrator($resolver);
@@ -61,13 +66,19 @@ class OrchestratorTest
         Assert::assertEquals('BLOCKED', $blockedResult->status, "Execution status is BLOCKED without research engine");
         Assert::assertEquals(2, $blockedResult->exitCode, "Exit code is 2 for blocked execution");
 
-        // Verification: L0 exemption is preserved without research engine
+        // Verification: L0 exemption is preserved in planTask() while unwired execute() still blocks cleanly
         $l0Task = new TaskEnvelope('TASK-ORCH-L0', 'Fix typo in documentation comment');
         $l0Plan = $unwiredOrchestrator->planTask($l0Task);
         Assert::assertFalse($l0Plan['gate_0_blocked'], "Gate 0 is exempt for L0 task");
         Assert::assertTrue($l0Plan['compiled_prompt'] !== null, "Prompt is compiled for L0 exempt task");
         $l0Result = $unwiredOrchestrator->execute($l0Task);
-        Assert::assertTrue($l0Result->isSuccess(), "L0 task execution succeeds under exemption");
-        Assert::assertEquals(0, $l0Result->exitCode, "L0 exit code is 0");
+        Assert::assertEquals('BLOCKED', $l0Result->status, "L0 execution without GateCoordinator/VerificationRunner fails closed");
+        Assert::assertEquals(2, $l0Result->exitCode, "L0 unwired exit code is 2");
+        Assert::assertEquals('EXEMPT', $l0Result->telemetry['gate_0_status'] ?? '', "Telemetry preserves EXEMPT status");
+        } finally {
+            $it = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($tmpDir, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::CHILD_FIRST);
+            foreach ($it as $f) { $f->isDir() ? @rmdir($f->getPathname()) : (@chmod($f->getPathname(), 0666) && @unlink($f->getPathname())); }
+            @rmdir($tmpDir);
+        }
     }
 }

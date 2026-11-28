@@ -10,6 +10,8 @@ namespace UniversalAgentOS\Research\Models;
 readonly class TrustPolicyConfiguration
 {
     public const DEFAULT_POLICY_VERSION = '1.0.0';
+    /** Explicit HD-07 phase tag: weights are provisional research values for Phase 1 dev ONLY until calibrated v1.1.0 sign-off. */
+    public const POLICY_CALIBRATION_STATUS = 'PROVISIONAL_DEV_ONLY_V1_0_0';
 
     // Approved mathematical scoring weights (sum = 1.00)
     public const WEIGHT_AUTHORITY = 0.35;

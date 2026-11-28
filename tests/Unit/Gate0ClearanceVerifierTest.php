@@ -24,7 +24,7 @@ class Gate0ClearanceVerifierTest
         try {
             $resolver = new PathResolver($tmpDir);
             $repo = new ResearchDossierRepository(storageDir: $tmpDir . DIRECTORY_SEPARATOR . 'research', enableKnowledgeStore: false);
-            $evidenceCollector = new EvidenceCollector($resolver);
+            $evidenceCollector = new EvidenceCollector($resolver, new \UniversalAgentOS\Audit\JsonlAuditLogWriter($resolver));
             $verifier = new Gate0ClearanceVerifier($repo, $resolver, $evidenceCollector);
 
             self::testLevel0Exempt($verifier);

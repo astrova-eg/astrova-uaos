@@ -4,11 +4,10 @@ declare(strict_types=1);
 
 namespace UniversalAgentOS\Laravel\Commands;
 
-use UniversalAgentOS\Runtime\PathResolver;
-use UniversalAgentOS\Runtime\ProjectStorageManager;
+use UniversalAgentOS\Runtime\Cli\Handlers\InitCommandHandler;
 
 /**
- * Artisan command to initialize UAOS host storage layout.
+ * Thin Artisan wrapper delegating agent-os:init to InitCommandHandler (REM-H-05).
  */
 class AgentOsInitCommand extends BaseArtisanCommand
 {
@@ -19,10 +18,6 @@ class AgentOsInitCommand extends BaseArtisanCommand
 
     public function handle(): int
     {
-        $resolver = new PathResolver();
-        $manager = new ProjectStorageManager($resolver);
-        $manager->initializeStorage();
-        $this->info("Initialized .agent-os/ workspace.");
-        return 0;
+        return $this->dispatchPureHandler(new InitCommandHandler(), 'init');
     }
 }

@@ -136,8 +136,7 @@ class ResearchDossierWindowsPersistenceTest
             $repo->save(self::createDossier($id, 'Original Untouched Data')->seal());
 
             $destPath = $repo->getDossiersDir() . DIRECTORY_SEPARATOR . $id . '.json';
-            $fp = fopen($destPath, 'rb');
-            Assert::assertTrue($fp !== false, "Destination file held open throughout test");
+            [$proc, $pipes] = self::holdExclusiveShareLock($destPath);
 
             $failed = false;
             try {
@@ -147,7 +146,7 @@ class ResearchDossierWindowsPersistenceTest
                 Assert::assertTrue(str_contains($e->getMessage(), $id), "Error identifies dossier safely");
                 Assert::assertFalse(str_contains($e->getMessage(), $dir), "Error message does not leak path");
             } finally {
-                fclose($fp);
+                self::releaseExclusiveShareLock($proc, $pipes);
             }
 
             Assert::assertTrue($failed, "Save failed after bounded retry exhaustion");
@@ -172,16 +171,16 @@ class ResearchDossierWindowsPersistenceTest
             $id = 'DOS-WIN-CLEAN-01';
             $destPath = $repo->getDossiersDir() . DIRECTORY_SEPARATOR . $id . '.json';
 
-            // Pre-create file and hold open to force failure
+            // Pre-create file and hold non-FILE_SHARE_DELETE handle to force sharing exhaustion
             file_put_contents($destPath, '{"dummy": true}');
-            $fp = fopen($destPath, 'rb');
+            [$proc, $pipes] = self::holdExclusiveShareLock($destPath);
 
             try {
                 $repo->save(self::createDossier($id, 'Should Fail')->seal());
             } catch (RuntimeException) {
                 // Expected failure
             } finally {
-                fclose($fp);
+                self::releaseExclusiveShareLock($proc, $pipes);
             }
 
             $tmpFiles = array_filter((array)scandir($repo->getDossiersDir()), fn ($f) => str_ends_with($f, '.tmp'));
@@ -194,5 +193,26 @@ class ResearchDossierWindowsPersistenceTest
         } finally {
             self::removeDir($dir);
         }
+    }
+
+    /** @return array{0: resource, 1: array<int, resource>} */
+    private static function holdExclusiveShareLock(string $path): array
+    {
+        $escaped = str_replace("'", "''", $path);
+        $ps = "\$fs = [System.IO.File]::Open('{$escaped}', [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read); [Console]::Out.WriteLine('LOCKED'); [Console]::Out.Flush(); [Console]::In.ReadLine() | Out-Null; \$fs.Close()";
+        $proc = proc_open(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', $ps], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, null, ['bypass_shell' => true]);
+        Assert::assertTrue(is_resource($proc), 'Started Windows non-FILE_SHARE_DELETE lock holder');
+        $line = fgets($pipes[1]);
+        Assert::assertStringContains('LOCKED', (string)$line, 'Destination file held without FILE_SHARE_DELETE throughout test');
+        return [$proc, $pipes];
+    }
+
+    /** @param resource $proc @param array<int, resource> $pipes */
+    private static function releaseExclusiveShareLock($proc, array $pipes): void
+    {
+        if (is_resource($pipes[0])) { fwrite($pipes[0], "UNLOCK\n"); fclose($pipes[0]); }
+        if (is_resource($pipes[1])) { fclose($pipes[1]); }
+        if (is_resource($pipes[2])) { fclose($pipes[2]); }
+        if (is_resource($proc)) { proc_close($proc); }
     }
 }

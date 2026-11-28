@@ -8,141 +8,96 @@ use UniversalAgentOS\Contracts\McpClientInterface;
 use UniversalAgentOS\Exceptions\McpException;
 
 /**
- * Universal MCP Client supporting protocol initialization, tool discovery, and tool invocation.
+ * MCP Client bound to McpServerRegistry governance seal and tool allowlist (REM-E-02).
  */
 class McpClient implements McpClientInterface
 {
-    private McpTransportInterface $transport;
-    private int $requestId = 1;
     private bool $connected = false;
     /** @var array<string, mixed> */
     private array $serverCapabilities = [];
-    /** @var array<string, array<string, mixed>> */
-    private array $discoveredTools = [];
+    private int $nextId = 1;
+    /** @var \Closure(string):bool|null */
+    private readonly ?\Closure $toolAllowGuard;
 
-    public function __construct(McpTransportInterface $transport)
-    {
-        $this->transport = $transport;
+    public function __construct(
+        private readonly McpTransportInterface $transport,
+        private readonly ?string $governanceSeal = null,
+        ?callable $toolAllowGuard = null
+    ) {
+        $this->toolAllowGuard = $toolAllowGuard !== null ? $toolAllowGuard(...) : null;
     }
 
     public function connect(): array
     {
-        $id = $this->nextId();
-        $initRequest = McpMessage::request($id, 'initialize', [
+        if ($this->transport instanceof StdioTransport) {
+            $this->transport->start();
+        }
+        $req = McpMessage::request($this->nextId++, 'initialize', [
             'protocolVersion' => '2024-11-05',
-            'capabilities' => [
-                'tools' => ['listChanged' => true],
-            ],
-            'clientInfo' => [
-                'name' => 'UniversalAgentOS MCP Client',
-                'version' => '2.0.0',
-            ],
+            'capabilities' => ['tools' => new \stdClass()],
+            'clientInfo' => ['name' => 'UniversalAgentOS', 'version' => '2.0.0'],
         ]);
-
-        $this->transport->send($initRequest);
-        $response = $this->transport->receive(10);
-
-        if ($response === null) {
-            throw new McpException("Connection to MCP server timed out during initialization handshake.");
+        $this->transport->send($req);
+        $resp = $this->transport->receive(10);
+        if ($resp === null || $resp->error !== null) {
+            $msg = $resp?->error['message'] ?? 'Timed out waiting for MCP initialize handshake.';
+            throw new McpException("MCP connection handshake failed: {$msg}");
         }
-
-        if ($response->error !== null) {
-            throw new McpException("MCP server initialization failed: " . ($response->error['message'] ?? 'Unknown error'));
-        }
-
+        $this->serverCapabilities = (array)($resp->result ?? []);
         $this->connected = true;
-        $this->serverCapabilities = (array)($response->result['capabilities'] ?? []);
-
-        // Send notifications/initialized as required by protocol
-        $this->transport->send(new McpMessage(jsonrpc: '2.0', method: 'notifications/initialized'));
-
-        return (array)($response->result ?? []);
+        $this->transport->send(McpMessage::notification('notifications/initialized'));
+        return $this->serverCapabilities;
     }
 
     public function discoverTools(): array
     {
-        if (!$this->connected) {
-            $this->connect();
+        $this->assertConnected();
+        $this->transport->send(McpMessage::request($this->nextId++, 'tools/list'));
+        $resp = $this->transport->receive(10);
+        if ($resp === null || $resp->error !== null) {
+            throw new McpException('Failed to list MCP tools: ' . ($resp?->error['message'] ?? 'No response.'));
         }
-
-        $id = $this->nextId();
-        $this->transport->send(McpMessage::request($id, 'tools/list', []));
-        $response = $this->transport->receive(10);
-
-        if ($response === null) {
-            throw new McpException("Tool discovery on MCP server timed out.");
+        $tools = (array)($resp->result['tools'] ?? []);
+        if ($this->toolAllowGuard !== null) {
+            $guard = $this->toolAllowGuard;
+            $tools = array_values(array_filter($tools, static fn (array $t): bool => $guard((string)($t['name'] ?? ''))));
         }
-
-        if ($response->error !== null) {
-            throw new McpException("Tool discovery failed: " . ($response->error['message'] ?? 'Unknown error'));
-        }
-
-        $tools = (array)($response->result['tools'] ?? []);
-        $this->discoveredTools = [];
-        foreach ($tools as $tool) {
-            if (isset($tool['name'])) {
-                $this->discoveredTools[$tool['name']] = $tool;
-            }
-        }
-
         return $tools;
     }
 
     public function callTool(string $toolName, array $arguments = []): array
     {
-        if (!$this->connected) {
-            $this->connect();
+        if ($this->governanceSeal === null || $this->governanceSeal === '') {
+            throw new McpException('UNGOVERNED_MCP_CLIENT_BLOCKED: Bare McpClient::callTool() rejected; invoke via GovernedMcpProxy.');
         }
-
-        $id = $this->nextId();
-        $this->transport->send(McpMessage::request($id, 'tools/call', [
-            'name' => $toolName,
-            'arguments' => $arguments,
-        ]));
-
-        $response = $this->transport->receive(15);
-        if ($response === null) {
-            throw new McpException("Invocation of tool '{$toolName}' timed out.");
+        if ($this->toolAllowGuard !== null && !($this->toolAllowGuard)($toolName)) {
+            throw new McpException("Tool '{$toolName}' denied by registered MCP server allowlist.");
         }
-
-        if ($response->error !== null) {
-            throw new McpException("MCP tool '{$toolName}' execution error: " . ($response->error['message'] ?? 'Unknown'));
+        $this->assertConnected();
+        $this->transport->send(McpMessage::request($this->nextId++, 'tools/call', ['name' => $toolName, 'arguments' => $arguments]));
+        $resp = $this->transport->receive(15);
+        if ($resp === null) {
+            throw new McpException("Timed out calling MCP tool '{$toolName}'.");
         }
-
-        $result = (array)($response->result ?? []);
-        if (($result['isError'] ?? false) === true) {
-            $content = (array)($result['content'] ?? []);
-            $msg = !empty($content) ? (string)($content[0]['text'] ?? 'Tool returned isError') : 'Tool error';
-            throw new McpException("Tool '{$toolName}' failed: {$msg}");
+        if ($resp->error !== null) {
+            throw new McpException("MCP tool error ({$toolName}): " . ($resp->error['message'] ?? 'Unknown error'));
         }
-
-        return $result;
+        return (array)($resp->result ?? []);
     }
 
-    public function disconnect(): void
-    {
-        $this->transport->close();
-        $this->connected = false;
-        $this->discoveredTools = [];
-    }
+    public function disconnect(): void { $this->transport->close(); $this->connected = false; }
+    public function isConnected(): bool { return $this->connected && $this->transport->isOpen(); }
 
-    public function isConnected(): bool
-    {
-        return $this->connected && $this->transport->isOpen();
-    }
-
+    /** @return array<string, mixed> */
     public function getDiagnostics(): array
     {
-        return [
-            'is_connected' => $this->isConnected(),
-            'server_capabilities' => $this->serverCapabilities,
-            'discovered_tools_count' => count($this->discoveredTools),
-            'transport_diagnostics' => $this->transport->getDiagnostics(),
-        ];
+        return ['connected' => $this->isConnected(), 'capabilities' => $this->serverCapabilities, 'transport' => $this->transport->getDiagnostics()];
     }
 
-    private function nextId(): int
+    private function assertConnected(): void
     {
-        return $this->requestId++;
+        if (!$this->isConnected()) {
+            throw new McpException('MCP Client is not connected to peer server.');
+        }
     }
 }

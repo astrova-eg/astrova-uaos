@@ -1,0 +1,77 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+foreach ([__DIR__ . '/../vendor/autoload.php', dirname(__DIR__, 3) . '/autoload.php'] as $candidate) {
+    if (is_file($candidate)) {
+        require_once $candidate;
+        break;
+    }
+}
+
+use UniversalAgentOS\Audit\Anchor\AuditRuntimeBootstrap;
+use UniversalAgentOS\Runtime\PathResolver;
+use UniversalAgentOS\Security\Canonical\PlatformGuard;
+
+PlatformGuard::assert64BitAndExtensions();
+
+$opts = [];
+foreach (array_slice($argv, 1) as $arg) {
+    if (str_starts_with($arg, '--')) {
+        $eq = strpos($arg, '=');
+        if ($eq !== false) {
+            $opts[substr($arg, 2, $eq - 2)] = substr($arg, $eq + 1);
+        } else {
+            $opts[substr($arg, 2)] = true;
+        }
+    }
+}
+$root = isset($opts['root']) && is_string($opts['root']) ? $opts['root'] : getcwd();
+$anchorsDir = isset($opts['anchors-dir']) && is_string($opts['anchors-dir']) ? $opts['anchors-dir'] : null;
+$ipcDir = isset($opts['ipc-dir']) && is_string($opts['ipc-dir']) ? $opts['ipc-dir'] : null;
+
+$resolver = new PathResolver(projectRootDir: $root ?: null);
+$bootstrap = new AuditRuntimeBootstrap();
+$allowedSids = isset($opts['allowed-sids']) && is_string($opts['allowed-sids'])
+    ? array_values(array_filter(array_map('trim', explode(',', $opts['allowed-sids']))))
+    : null;
+
+$server = $bootstrap->createAnchorServer($resolver, $anchorsDir, $ipcDir, null, null, $allowedSids);
+
+if (isset($opts['worker'])) {
+    exit($bootstrap->handlePipeWorkerStdin($server));
+}
+
+if (isset($opts['serve'])) {
+    $pipeExe = __DIR__ . '/win32/uaos-win32-pipe.exe';
+    $pipeName = '\\\\.\\pipe\\uaos-audit-anchor-' . $resolver->getProjectHash();
+    $workerArgs = escapeshellarg(__FILE__) . ' --worker --root=' . escapeshellarg($resolver->getProjectRootDir());
+    if ($anchorsDir !== null) {
+        $workerArgs .= ' --anchors-dir=' . escapeshellarg($anchorsDir);
+    }
+    if ($ipcDir !== null) {
+        $workerArgs .= ' --ipc-dir=' . escapeshellarg($ipcDir);
+    }
+    $cmd = [
+        $pipeExe,
+        'serve',
+        '--pipe=' . $pipeName,
+        '--worker-exe=' . PHP_BINARY,
+        '--worker-args-b64=' . base64_encode($workerArgs),
+        '--max-workers=' . (string)((int)($opts['max-workers'] ?? 8)),
+    ];
+    if ($allowedSids !== null && $allowedSids !== []) {
+        $cmd[] = '--allowed-sids=' . implode(',', $allowedSids);
+    } else {
+        $cmd[] = '--allow-current-user';
+    }
+    if (isset($opts['max-requests'])) {
+        $cmd[] = '--max-requests=' . (string)((int)$opts['max-requests']);
+    }
+    $proc = proc_open($cmd, [0 => STDIN, 1 => STDOUT, 2 => STDERR], $pipes, null, null, ['bypass_shell' => true]);
+    exit(is_resource($proc) ? proc_close($proc) : 1);
+}
+
+fwrite(STDOUT, "UAOS Audit Anchor Daemon ready (--serve | --worker)\n");
+exit(0);

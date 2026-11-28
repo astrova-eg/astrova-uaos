@@ -4,278 +4,125 @@ declare(strict_types=1);
 
 namespace UniversalAgentOS\Runtime;
 
+use Throwable;
+use UniversalAgentOS\Adapters\Persistence\OutboxResultRecorder;
+use UniversalAgentOS\Audit\JsonlAuditLogWriter;
+use UniversalAgentOS\Contracts\AgentExecutorInterface;
+use UniversalAgentOS\Contracts\Audit\ResultAuditReconcilerInterface;
 use UniversalAgentOS\Contracts\EvidenceCollectorInterface;
+use UniversalAgentOS\Contracts\GateCoordinatorInterface;
 use UniversalAgentOS\Contracts\PathResolverInterface;
 use UniversalAgentOS\Contracts\SkillEngineInterface;
 use UniversalAgentOS\Contracts\ToolGatewayInterface;
-use UniversalAgentOS\Exceptions\AgentOSException;
+use UniversalAgentOS\Contracts\VerificationRunnerInterface;
+use UniversalAgentOS\Governance\Authority\AuthorityPolicyValidator;
 use UniversalAgentOS\Research\Contracts\ResearchEngineInterface;
-use UniversalAgentOS\Research\Engine\ResearchDepthSelector;
-use UniversalAgentOS\Research\Models\DepthProfile;
 use UniversalAgentOS\Research\Models\Gate0ClearanceResult;
-use UniversalAgentOS\Research\Models\ResearchDossier;
-use UniversalAgentOS\Research\Models\ResearchRequest;
+use UniversalAgentOS\Runtime\Execution\ExecutionSessionFactory;
 
 /**
- * Central task coordination and agent lifecycle dispatcher.
- *
- * Integrates RDEI Gate 0 verification and Section 2.6 research evidence injection.
+ * Truthful Section 11 Orchestrator driving Gates 0-5, VerificationRunner, AgentExecutor, and Outbox persistence (REM-B-03).
  */
 class Orchestrator
 {
-    private TaskClassifier $classifier;
-    private PromptBuilder $promptBuilder;
-    private SkillEngineInterface $skillEngine;
-    private ReviewRouter $reviewRouter;
-    private ConfigurationLoader $configLoader;
-    private ResearchDepthSelector $depthSelector;
+    private readonly TaskExecutionPlanner $planner;
+    private readonly StageOutcomeMapper $mapper;
 
     public function __construct(
         private PathResolverInterface $pathResolver,
         private ?ToolGatewayInterface $toolGateway = null,
         private ?EvidenceCollectorInterface $evidenceCollector = null,
         ?SkillEngineInterface $skillEngine = null,
-        private ?ResearchEngineInterface $researchEngine = null
+        private ?ResearchEngineInterface $researchEngine = null,
+        private readonly ?GateCoordinatorInterface $gateCoordinator = null,
+        private readonly ?VerificationRunnerInterface $verificationRunner = null,
+        private readonly ?AgentExecutorInterface $agentExecutor = null,
+        private readonly ?RunStateRepository $runStateRepo = null,
+        private readonly ?OutboxResultRecorder $outboxRecorder = null,
+        private readonly ?ResultAuditReconcilerInterface $reconciler = null,
+        ?TaskExecutionPlanner $planner = null,
+        ?StageOutcomeMapper $outcomeMapper = null,
+        private readonly ?ExecutionSessionFactory $sessionFactory = null
     ) {
-        $this->classifier = new TaskClassifier();
-        $this->promptBuilder = new PromptBuilder($pathResolver);
-        $this->skillEngine = $skillEngine ?? new SkillEngine($pathResolver);
-        $this->reviewRouter = new ReviewRouter();
-        $this->configLoader = new ConfigurationLoader($pathResolver);
-        $this->depthSelector = new ResearchDepthSelector();
+        $skills = $skillEngine ?? new SkillEngine($pathResolver, new AuthorityPolicyValidator($pathResolver, new JsonlAuditLogWriter($pathResolver)));
+        $this->planner = $planner ?? new TaskExecutionPlanner($pathResolver, $skills, $researchEngine);
+        $this->mapper = $outcomeMapper ?? new StageOutcomeMapper();
     }
 
-    /**
-     * Prepares and coordinates execution context for a given task.
-     *
-     * @return array<string, mixed> Assembled context and metadata
-     */
+    /** @return array<string, mixed> */
     public function planTask(TaskEnvelope $task): array
     {
-        $agentId = $task->agentId;
-        $deptId = null;
-
-        if ($agentId === null || trim($agentId) === '') {
-            $classification = $this->classifier->classify($task->taskPrompt);
-            $agentId = (string)$classification['recommended_agent'];
-            $deptId = (string)$classification['department_id'];
-        }
-
-        $agentSpec = $this->loadAgentSpec($agentId);
-        $deptCharter = $this->loadDeptCharter($deptId ?? $this->resolveDepartmentId($agentId));
-        $profile = $this->loadActiveProfile();
-
-        $dossier = null;
-        $clearance = null;
-        $gate0Blocked = false;
-
-        // RDEI Research Lifecycle & Gate 0 Verification
-        $depth = $this->depthSelector->selectDepth($task->taskPrompt, $task->stage, [], $profile);
-        if ($depth->level === DepthProfile::LEVEL_L0) {
-            $clearance = Gate0ClearanceResult::exempt($task->taskId, 'Task research depth L0 requires no external evidence.');
-        } elseif ($this->researchEngine === null) {
-            $clearance = Gate0ClearanceResult::blocked(
-                taskId: $task->taskId,
-                reason: "Gate 0 enforcement failure: Research engine is unavailable or unconfigured for task requiring depth {$depth->level}.",
-                violations: ["Missing mandatory research engine for depth {$depth->level}."],
-                operationalCondition: Gate0ClearanceResult::CONDITION_UNAVAILABLE_DEPENDENCY
-            );
-            $gate0Blocked = true;
-        } else {
-            try {
-                $researchRequest = ResearchRequest::fromTaskEnvelope($task, $depth, $profile);
-                $dossier = $this->researchEngine->conductResearch($researchRequest);
-                $clearance = $this->researchEngine->verifyClearance($task->taskId);
-                if (!$clearance->isCleared()) {
-                    $gate0Blocked = true;
-                }
-            } catch (\Throwable $e) {
-                $clearance = Gate0ClearanceResult::blocked(
-                    taskId: $task->taskId,
-                    reason: 'Gate 0 enforcement failure: ' . $e->getMessage(),
-                    violations: ['Research execution error: ' . $e->getMessage()],
-                    operationalCondition: Gate0ClearanceResult::CONDITION_UNAVAILABLE_DEPENDENCY
-                );
-                $gate0Blocked = true;
-            }
-        }
-
-        $skillResult = $this->skillEngine->resolveSkills(
-            $agentId,
-            $task->taskPrompt,
-            $profile,
-            (int)$this->configLoader->get('orchestration.context_char_budget', 45000)
-        );
-
-        $compiledPrompt = $gate0Blocked
-            ? null
-            : $this->promptBuilder->buildPrompt(
-                $agentSpec,
-                $deptCharter,
-                $task->withAgentId($agentId),
-                $profile,
-                $skillResult['skills'],
-                $dossier,
-                $clearance
-            );
-
-        $auditor = $this->reviewRouter->routeReview($agentId, $task->stage);
-
-        return [
-            'task_id' => $task->taskId,
-            'agent_id' => $agentId,
-            'department_id' => $deptId ?? $this->resolveDepartmentId($agentId),
-            'stage' => $task->stage,
-            'compiled_prompt' => $compiledPrompt,
-            'skills_included' => array_keys($skillResult['skills']),
-            'skills_audit' => $skillResult['audit'],
-            'assigned_auditor' => $auditor,
-            'gate_0_clearance' => $clearance,
-            'gate_0_blocked' => $gate0Blocked,
-            'research_dossier' => $dossier,
-        ];
+        return $this->planner->buildPlan($task);
     }
 
-    /**
-     * Executes a planned task lifecycle.
-     */
     public function execute(TaskEnvelope $task): ExecutionResult
     {
         $plan = $this->planTask($task);
-        $sessionId = null;
+        $agentId = (string)$plan['agent_id'];
+        $runId = (string)($task->metadata['run_id'] ?? ('RUN-' . $task->taskId));
+        $sessionId = $this->evidenceCollector?->startSession($plan['task_id'], $agentId, $plan['department_id'], 'cli');
+        $this->runStateRepo?->startRun($runId, $task->taskId, $agentId, $task->stage);
+        $this->runStateRepo?->transition($runId, StageOutcomeMapper::STATE_INIT, StageOutcomeMapper::STATE_GATE0_PENDING, $task->stage);
 
-        if ($this->evidenceCollector !== null) {
-            try {
-                $sessionId = $this->evidenceCollector->startSession(
-                    $plan['task_id'],
-                    $plan['agent_id'],
-                    $plan['department_id'],
-                    (string)$this->configLoader->get('active_adapter', 'cli')
-                );
-            } catch (\Throwable) {}
-        }
-
-        // Gate 0 Enforcement Boundary: Prevent progression when Gate 0 is blocked or uncleared
+        /** @var Gate0ClearanceResult|null $clearance */
         $clearance = $plan['gate_0_clearance'] ?? null;
-        $isCleared = ($clearance instanceof Gate0ClearanceResult) && $clearance->isCleared();
-        if (!empty($plan['gate_0_blocked']) || !$isCleared) {
-            $reason = ($clearance instanceof Gate0ClearanceResult) ? $clearance->reason : 'Gate 0 research clearance failed';
-            $violations = ($clearance instanceof Gate0ClearanceResult) ? $clearance->violations : ['Gate 0 clearance missing or invalid'];
-
-            if ($this->evidenceCollector !== null) {
-                try {
-                    $this->evidenceCollector->recordEvent(
-                        'GATE_0_EVALUATED',
-                        "rdei://tasks/{$task->taskId}/gate0",
-                        'REJECTED',
-                        ['reason' => $reason, 'violations' => $violations]
-                    );
-                    $this->evidenceCollector->endSession('BLOCKED', "Execution halted: Gate 0 blocked ({$reason})");
-                } catch (\Throwable) {}
-            }
-
-            return new ExecutionResult(
-                taskId: $task->taskId,
-                status: 'BLOCKED',
-                exitCode: 2,
-                output: "Execution blocked: Task {$task->taskId} failed Gate 0 research clearance.\nReason: {$reason}\nViolations: " . implode('; ', $violations),
-                telemetry: [
-                    'agent_id' => $plan['agent_id'],
-                    'session_id' => $sessionId,
-                    'gate_0_status' => 'BLOCKED',
-                    'gate_0_reason' => $reason,
-                    'violations' => $violations,
-                ]
-            );
+        if (!empty($plan['gate_0_blocked']) || !($clearance instanceof Gate0ClearanceResult) || !$clearance->isCleared()) {
+            $reason = $clearance?->reason ?? 'Gate 0 research clearance failed';
+            $violations = $clearance?->violations ?? ['Gate 0 clearance missing or invalid'];
+            $this->runStateRepo?->transition($runId, StageOutcomeMapper::STATE_GATE0_PENDING, StageOutcomeMapper::STATE_BLOCKED, $task->stage, $reason);
+            $this->recordTerminal('BLOCKED', "Execution halted: Gate 0 blocked ({$reason})", $task->taskId);
+            return new ExecutionResult($task->taskId, 'BLOCKED', 2, "Execution blocked: Task {$task->taskId} failed Gate 0 research clearance.\nReason: {$reason}\nViolations: " . implode('; ', $violations), telemetry: ['agent_id' => $agentId, 'run_id' => $runId, 'session_id' => $sessionId, 'gate_0_status' => 'BLOCKED', 'lifecycle_state' => StageOutcomeMapper::STATE_BLOCKED]);
         }
 
-        $output = "Task {$task->taskId} successfully planned and dispatched to agent {$plan['agent_id']}.\n"
-            . "Assigned Department M Independent Auditor: {$plan['assigned_auditor']}.\n";
-
-        if ($this->evidenceCollector !== null) {
-            try {
-                $this->evidenceCollector->endSession('SUCCESS', 'Task executed cleanly within boundaries.');
-            } catch (\Throwable) {}
+        $this->runStateRepo?->transition($runId, StageOutcomeMapper::STATE_GATE0_PENDING, StageOutcomeMapper::STATE_PLANNING, $task->stage);
+        $needsGate4 = $task->stage >= 10 || !empty($task->metadata['requires_gate4']) || !empty($task->metadata['mutating']) || !empty($task->metadata['requires_gate5']);
+        $rawToken = $task->gate4Token ?? ($task->metadata['gate4_token'] ?? null);
+        $gate4Token = is_string($rawToken) ? trim($rawToken) : null;
+        if ($needsGate4 && ($gate4Token === null || $gate4Token === '')) {
+            $this->runStateRepo?->transition($runId, StageOutcomeMapper::STATE_PLANNING, StageOutcomeMapper::STATE_AWAITING_GATE4, $task->stage, 'Gate 4 Ed25519 signature required');
+            $this->recordTerminal('AWAITING_GATE4', 'Paused awaiting Gate 4 approval', $task->taskId);
+            return new ExecutionResult($task->taskId, StageOutcomeMapper::STATE_AWAITING_GATE4, 3, "Execution paused: Task {$task->taskId} halted at Stage {$task->stage} awaiting Gate 4 signature.", telemetry: ['agent_id' => $agentId, 'run_id' => $runId, 'session_id' => $sessionId, 'gate_0_status' => $clearance->status, 'lifecycle_state' => StageOutcomeMapper::STATE_AWAITING_GATE4]);
         }
 
-        return new ExecutionResult(
-            taskId: $task->taskId,
-            status: 'SUCCESS',
-            exitCode: 0,
-            output: $output,
-            telemetry: [
-                'agent_id' => $plan['agent_id'],
-                'session_id' => $sessionId,
-                'gate_0_status' => $clearance?->status ?? 'NOT_EVALUATED',
-            ]
-        );
+        if ($this->gateCoordinator === null || $this->verificationRunner === null) {
+            $this->runStateRepo?->transition($runId, StageOutcomeMapper::STATE_PLANNING, StageOutcomeMapper::STATE_BLOCKED, $task->stage, 'GateCoordinator and VerificationRunner required');
+            $this->recordTerminal('BLOCKED', 'GateCoordinator and VerificationRunner required', $task->taskId);
+            return new ExecutionResult($task->taskId, 'BLOCKED', 2, "Execution blocked: Task {$task->taskId} requires GateCoordinator and VerificationRunner.", telemetry: ['agent_id' => $agentId, 'run_id' => $runId, 'session_id' => $sessionId, 'gate_0_status' => $clearance->status, 'lifecycle_state' => StageOutcomeMapper::STATE_BLOCKED]);
+        }
+
+        $driver = new VerifiedPipelineDriver($this->gateCoordinator, $this->verificationRunner, $this->mapper, $this->agentExecutor, $this->runStateRepo, $this->outboxRecorder, $this->sessionFactory, $this->evidenceCollector);
+        return $driver->run($task, $runId, $agentId, $this->pathResolver->getProjectRootDir(), $clearance, $gate4Token, $sessionId);
     }
 
-    private function loadAgentSpec(string $agentId): string
+    public function resumeInterrupted(string $runId): ExecutionResult
     {
-        $hostCustom = $this->pathResolver->getProjectStorageDir() . DIRECTORY_SEPARATOR . 'agents' . DIRECTORY_SEPARATOR . "{$agentId}.md";
-        if (file_exists($hostCustom)) {
-            return (string)file_get_contents($hostCustom);
-        }
-
-        $registryPath = $this->pathResolver->resolveResourcePath('registry/agent-registry.json');
-        if (file_exists($registryPath)) {
-            $raw = file_get_contents($registryPath);
-            $data = is_string($raw) ? json_decode($raw, true) : [];
-            foreach ((array)($data['agents'] ?? []) as $agent) {
-                if (strcasecmp((string)($agent['id'] ?? ''), $agentId) === 0) {
-                    $specRel = (string)($agent['specification_path'] ?? '');
-                    if ($specRel !== '' && file_exists($full = $this->pathResolver->resolveResourcePath($specRel))) {
-                        return (string)file_get_contents($full);
-                    }
-                }
+        try {
+            $this->reconciler?->recoverAndReconcile($runId);
+            $rec = $this->runStateRepo?->findRun($runId);
+            if ($rec === null) {
+                return new ExecutionResult($runId, 'BLOCKED', 2, "Run '{$runId}' not found.", telemetry: ['run_id' => $runId]);
             }
+            if ($rec->status === StageOutcomeMapper::STATE_HARD_LOCK) {
+                return new ExecutionResult($rec->taskId, StageOutcomeMapper::STATE_HARD_LOCK, 2, "Run '{$runId}' is in HARD_LOCK.", telemetry: ['run_id' => $runId, 'lifecycle_state' => StageOutcomeMapper::STATE_HARD_LOCK]);
+            }
+            if (in_array($rec->status, [StageOutcomeMapper::STATE_EXECUTING, StageOutcomeMapper::STATE_VERIFYING], true)) {
+                $this->runStateRepo?->transition($runId, $rec->status, StageOutcomeMapper::STATE_INTERRUPTED_CRASH_RECOVERY, $rec->stage, 'Recovered interrupted run');
+            }
+            return new ExecutionResult($rec->taskId, StageOutcomeMapper::STATE_INTERRUPTED_CRASH_RECOVERY, 3, "Run '{$runId}' transitioned cleanly to INTERRUPTED_CRASH_RECOVERY.", telemetry: ['run_id' => $runId, 'lifecycle_state' => StageOutcomeMapper::STATE_INTERRUPTED_CRASH_RECOVERY]);
+        } catch (Throwable $e) {
+            return new ExecutionResult($runId, StageOutcomeMapper::STATE_HARD_LOCK, 2, 'Crash recovery HARD_LOCK: ' . $e->getMessage(), telemetry: ['run_id' => $runId, 'lifecycle_state' => StageOutcomeMapper::STATE_HARD_LOCK]);
         }
-
-        throw new AgentOSException("Agent specification not found for ID: {$agentId}");
     }
 
-    private function loadDeptCharter(string $deptId): string
+    private function recordTerminal(string $status, string $summary, string $taskId): void
     {
-        $deptDir = $this->pathResolver->getPackageResourcesDir() . DIRECTORY_SEPARATOR . 'departments';
-        if (is_dir($deptDir)) {
-            foreach (scandir($deptDir) ?: [] as $f) {
-                if ($f !== '.' && $f !== '..' && stripos($f, $deptId) !== false && str_ends_with($f, '.md')) {
-                    return (string)file_get_contents($deptDir . DIRECTORY_SEPARATOR . $f);
-                }
-            }
+        if ($this->evidenceCollector === null) {
+            return;
         }
-        return "# Department Charter: {$deptId}\n\nStandard departmental boundary instructions.";
-    }
-
-    private function loadActiveProfile(): array
-    {
-        $profileFile = $this->pathResolver->getProjectStorageDir() . DIRECTORY_SEPARATOR . 'project-profile.json';
-        if (file_exists($profileFile)) {
-            $raw = file_get_contents($profileFile);
-            $decoded = is_string($raw) ? json_decode($raw, true) : [];
-            if (is_array($decoded)) {
-                return $decoded;
-            }
+        try {
+            $this->evidenceCollector->recordEvent('GATE_0_EVALUATED', "rdei://tasks/{$taskId}/gate0", $status === 'BLOCKED' ? 'REJECTED' : $status, ['reason' => $summary]);
+            $this->evidenceCollector->endSession($status, $summary);
+        } catch (Throwable) {
         }
-        return [
-            'project_name' => basename($this->pathResolver->getProjectRootDir()),
-            'technologies' => ['backend_framework' => 'generic_php', 'database_engine' => 'mysql'],
-        ];
-    }
-
-    private function resolveDepartmentId(string $agentId): string
-    {
-        $registryPath = $this->pathResolver->resolveResourcePath('registry/agent-registry.json');
-        if (file_exists($registryPath)) {
-            $raw = file_get_contents($registryPath);
-            $data = is_string($raw) ? json_decode($raw, true) : [];
-            foreach ((array)($data['agents'] ?? []) as $ag) {
-                if (strcasecmp((string)($ag['id'] ?? ''), $agentId) === 0) {
-                    return (string)($ag['department_folder'] ?? 'A_leadership_governance');
-                }
-            }
-        }
-        return 'dept-a';
     }
 }

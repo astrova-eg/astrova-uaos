@@ -1,0 +1,10 @@
+.agent-os/
+.agents/
+.uaos/
+AGENTS.md
+CLAUDE.md
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.agent-os/.secrets/
+bin/win32/*.exe

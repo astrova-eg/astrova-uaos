@@ -4,7 +4,11 @@
 /.agents            export-ignore
 /.agent-os          export-ignore
 /tests              export-ignore
+/verification       export-ignore
+/scripts            export-ignore
 /docs               export-ignore
+/AGENTS.md          export-ignore
+/CLAUDE.md          export-ignore
 /.gitattributes     export-ignore
 /.gitignore         export-ignore
 /phpunit.xml        export-ignore

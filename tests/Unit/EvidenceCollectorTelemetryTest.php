@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace UniversalAgentOS\Tests\Unit;
 
+use UniversalAgentOS\Audit\JsonlAuditLogWriter;
 use UniversalAgentOS\Contracts\EvidenceCollectorInterface;
 use UniversalAgentOS\Research\Contracts\ResearchEngineInterface;
 use UniversalAgentOS\Research\Engine\Gate0ClearanceVerifier;
@@ -28,7 +29,7 @@ class EvidenceCollectorTelemetryTest
 
         try {
             $resolver = new PathResolver(projectRootDir: $tmpDir);
-            $collector = new EvidenceCollector($resolver);
+            $collector = new EvidenceCollector($resolver, new JsonlAuditLogWriter($resolver));
 
             self::testSessionLifecycleAndCorrelation($collector);
             self::testSecretAndCredentialRedaction($collector);

@@ -1,0 +1,32 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+foreach ([__DIR__ . '/../vendor/autoload.php', dirname(__DIR__, 3) . '/autoload.php'] as $candidate) {
+    if (is_file($candidate)) {
+        require_once $candidate;
+        break;
+    }
+}
+
+use UniversalAgentOS\Provisioning\HostProvisioner;
+
+$opts = [];
+foreach (array_slice($argv, 1) as $arg) {
+    if (str_starts_with($arg, '--')) {
+        $parts = explode('=', substr($arg, 2), 2);
+        $opts[$parts[0]] = $parts[1] ?? true;
+    }
+}
+$root = isset($opts['root']) && is_string($opts['root']) ? $opts['root'] : (string)getcwd();
+$apply = isset($opts['apply']) && $opts['apply'] === true;
+
+try {
+    $res = (new HostProvisioner())->provision($root, dryRun: !$apply, p3Authorized: false);
+    fwrite(STDOUT, (string)json_encode($res, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+    exit(0);
+} catch (Throwable $e) {
+    fwrite(STDERR, $e->getMessage() . "\n");
+    exit(2);
+}

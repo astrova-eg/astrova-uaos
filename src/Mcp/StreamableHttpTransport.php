@@ -4,285 +4,102 @@ declare(strict_types=1);
 
 namespace UniversalAgentOS\Mcp;
 
+use UniversalAgentOS\Contracts\Retrieval\CurlRuntimeProbeInterface;
+use UniversalAgentOS\Contracts\Retrieval\DnsResolverInterface;
+use UniversalAgentOS\Contracts\Retrieval\HttpTransferExecutorInterface;
+use UniversalAgentOS\DTO\HttpTransferRequest;
 use UniversalAgentOS\Exceptions\McpException;
+use UniversalAgentOS\Exceptions\RetrievalSecurityException;
+use UniversalAgentOS\Research\Retrieval\HttpClientCurlExecutor;
+use UniversalAgentOS\Research\Retrieval\LiveCurlRuntimeProbe;
+use UniversalAgentOS\Research\Retrieval\SsrfIpPinningGuard;
+use UniversalAgentOS\Research\Retrieval\SystemDnsResolver;
 
 /**
- * Remote MCP transport connecting over HTTP/HTTPS with streaming and OAuth/Bearer header support.
- * Implements strict fail-closed SSRF protection, IP pinning, and redirect revalidation.
+ * Remote MCP Streamable HTTP Transport with pure DI, DNS pinning, and bounded streaming (REM-E-02 / REM-H-08).
  */
 class StreamableHttpTransport implements McpTransportInterface
 {
-    private const BLOCKED_PORTS = [
-        0, 20, 21, 22, 23, 25, 53, 69, 110, 111, 119, 123, 135, 137, 138, 139,
-        143, 161, 389, 445, 465, 514, 515, 587, 636, 873, 993, 995, 1080, 1433,
-        1521, 2049, 2375, 2376, 3306, 3389, 5432, 5900, 6379, 9200, 11211, 27017,
-    ];
-
-    private static ?bool $curlAvailableForTesting = null;
-    /** @var callable|null */
-    private static $dnsResolverForTesting = null;
-
-    private string $endpointUrl;
-    /** @var array<string, string> */
-    private array $headers;
-    private int $timeoutSeconds;
-    private bool $allowPrivate;
+    private readonly CurlRuntimeProbeInterface $curlProbe;
+    private readonly SsrfIpPinningGuard $guard;
+    private readonly HttpTransferExecutorInterface $executor;
     private ?string $pinnedIp = null;
-    private bool $open = false;
-    /** @var array<int, McpMessage> */
-    private array $incomingQueue = [];
+    private bool $open;
 
-    public function __construct(string $endpointUrl, array $headers = [], int $timeoutSeconds = 15, bool $allowPrivate = false)
-    {
-        if (!self::isCurlAvailable()) {
-            throw new McpException(
-                "Remote Streamable HTTP MCP transport requires 'ext-curl' for destination IP pinning and SSRF protection. The curl extension is not available."
-            );
+    /** @param array<string, string> $headers */
+    public function __construct(
+        private readonly string $endpointUrl,
+        private readonly array $headers = [],
+        private readonly int $timeoutSeconds = 15,
+        private readonly bool $allowPrivate = false,
+        ?DnsResolverInterface $dnsResolver = null,
+        ?HttpTransferExecutorInterface $transferExecutor = null,
+        ?CurlRuntimeProbeInterface $curlProbe = null,
+        private readonly HttpTransportStreamReader $reader = new HttpTransportStreamReader()
+    ) {
+        $this->curlProbe = $curlProbe ?? new LiveCurlRuntimeProbe();
+        if (!$this->curlProbe->isAvailable()) {
+            throw new McpException('ext-curl is required for remote StreamableHttpTransport.');
         }
+        $this->guard = new SsrfIpPinningGuard($dnsResolver ?? new SystemDnsResolver());
+        $this->executor = $transferExecutor ?? new HttpClientCurlExecutor($this->curlProbe);
         $this->pinnedIp = $this->assertValidEndpoint($endpointUrl, $allowPrivate);
-        $this->endpointUrl = $endpointUrl;
-        $this->headers = $headers;
-        $this->timeoutSeconds = $timeoutSeconds;
-        $this->allowPrivate = $allowPrivate;
         $this->open = true;
     }
 
-    public static function setCurlAvailableForTesting(?bool $available): void { self::$curlAvailableForTesting = $available; }
-    public static function setDnsResolverForTesting(?callable $resolver): void { self::$dnsResolverForTesting = $resolver; }
-    public static function isCurlAvailable(): bool { return self::$curlAvailableForTesting ?? extension_loaded('curl'); }
+    public function isCurlAvailable(): bool { return $this->curlProbe->isAvailable(); }
 
     public function send(McpMessage $message): void
     {
-        if (!$this->isOpen()) {
-            throw new McpException("Cannot send message on closed HTTP transport.");
-        }
+        if (!$this->isOpen()) { throw new McpException('Cannot send message on closed HTTP transport.'); }
         $payload = $message->toJson();
         $targetUrl = $this->endpointUrl;
         $pinnedIp = $this->pinnedIp;
         $hops = 0;
 
         while ($hops < 3) {
-            $resp = $this->executeHttpRequest($targetUrl, $payload, $pinnedIp);
-            if ($resp['status'] >= 300 && $resp['status'] < 400 && isset($resp['location'])) {
+            $host = trim((string)parse_url($targetUrl, PHP_URL_HOST), '[]');
+            $scheme = strtolower((string)parse_url($targetUrl, PHP_URL_SCHEME));
+            $port = parse_url($targetUrl, PHP_URL_PORT) ?? ($scheme === 'https' ? 443 : 80);
+            $pin = ($pinnedIp !== null && $host !== '' && filter_var($host, FILTER_VALIDATE_IP) === false) ? ["{$host}:{$port}:{$pinnedIp}"] : [];
+            $req = new HttpTransferRequest('POST', $targetUrl, array_merge($this->headers, ['Content-Type' => 'application/json', 'Accept' => 'application/json, text/event-stream']), $payload, $pin, min(5000, $this->timeoutSeconds * 1000), max(1000, $this->timeoutSeconds * 1000), 16384, HttpTransportStreamReader::MAX_RESPONSE_BYTES, 0);
+            try { $resp = $this->executor->execute($req); } catch (RetrievalSecurityException $e) { throw new McpException($e->getMessage(), 0, $e); }
+
+            $loc = $resp->headers['location'] ?? null;
+            if ($resp->statusCode >= 300 && $resp->statusCode < 400 && is_string($loc)) {
                 $hops++;
-                $targetUrl = $this->resolveRedirectUrl($targetUrl, $resp['location']);
-                $pinnedIp = $this->assertValidEndpoint($targetUrl, $this->allowPrivate);
+                $nextUrl = $this->resolveRedirectUrl($targetUrl, $loc);
+                $this->guard->assertRedirectNotDowngraded($targetUrl, $nextUrl, McpException::class);
+                $pinnedIp = $this->assertValidEndpoint($nextUrl, $this->allowPrivate);
+                $targetUrl = $nextUrl;
                 continue;
             }
-            if ($resp['status'] >= 400) {
-                throw new McpException("Remote MCP server returned HTTP error {$resp['status']}: {$resp['body']}");
-            }
-            if (trim($resp['body']) !== '') {
-                $this->incomingQueue[] = McpMessage::fromJson($resp['body']);
-            }
+            if ($resp->statusCode >= 400) { throw new McpException("Remote MCP server returned HTTP error {$resp->statusCode}: {$resp->body}"); }
+            $this->reader->enqueueFromBody($resp->body, (string)($resp->headers['content-type'] ?? ''));
             return;
         }
         throw new McpException("HTTP transport exceeded maximum redirect hops (3) targeting '{$targetUrl}'");
     }
 
-    public function receive(int $timeoutSeconds = 10): ?McpMessage
-    {
-        return !empty($this->incomingQueue) ? array_shift($this->incomingQueue) : null;
-    }
+    public function receive(int $timeoutSeconds = 10): ?McpMessage { return $this->reader->dequeue(); }
+    public function close(): void { $this->open = false; $this->reader->clear(); }
+    public function isOpen(): bool { return $this->open; }
 
-    public function close(): void
-    {
-        $this->open = false;
-        $this->incomingQueue = [];
-    }
-
-    public function isOpen(): bool
-    {
-        return $this->open;
-    }
-
+    /** @return array<string, mixed> */
     public function getDiagnostics(): array
     {
-        return [
-            'transport' => 'streamable_http',
-            'endpoint' => $this->endpointUrl,
-            'pinned_ip' => $this->pinnedIp,
-            'timeout_seconds' => $this->timeoutSeconds,
-            'is_open' => $this->isOpen(),
-        ];
+        return ['transport' => 'streamable_http', 'endpoint_url' => $this->endpointUrl, 'pinned_ip' => $this->pinnedIp, 'open' => $this->open, 'timeout_seconds' => $this->timeoutSeconds];
     }
 
     public function resolveRedirectUrl(string $baseUrl, string $location): string
     {
-        if (preg_match('#^https?://#i', $location)) {
-            return $location;
-        }
-        $p = parse_url($baseUrl);
-        $scheme = $p['scheme'] ?? 'http';
-        $host = $p['host'] ?? '';
-        $port = isset($p['port']) ? ":{$p['port']}" : '';
-        if (str_starts_with($location, '/')) {
-            return "{$scheme}://{$host}{$port}{$location}";
-        }
-        $path = dirname($p['path'] ?? '/');
-        $path = ($path === '/' || $path === '\\') ? '/' : rtrim($path, '/') . '/';
-        return "{$scheme}://{$host}{$port}{$path}{$location}";
+        return $this->guard->resolveRedirectUrl($baseUrl, $location, McpException::class);
     }
 
     public function assertValidEndpoint(string $url, bool $allowPrivate): ?string
     {
-        if (filter_var($url, FILTER_VALIDATE_URL) === false) {
-            throw new McpException("Invalid remote MCP endpoint URL: '{$url}'");
-        }
-        $parts = parse_url($url);
-        if ($parts === false || !isset($parts['scheme'], $parts['host'])) {
-            throw new McpException("Malformed MCP URL: '{$url}'");
-        }
-        if (!in_array(strtolower($parts['scheme']), ['http', 'https'], true)) {
-            throw new McpException("Unsupported MCP URL scheme '{$parts['scheme']}'. Only http and https permitted.");
-        }
-        if (isset($parts['user']) || isset($parts['pass'])) {
-            throw new McpException("SSRF blocked: Embedded credentials in URL prohibited: '{$url}'");
-        }
-        $port = $parts['port'] ?? (strtolower($parts['scheme']) === 'https' ? 443 : 80);
-        if (in_array($port, self::BLOCKED_PORTS, true)) {
-            throw new McpException("SSRF blocked: Prohibited service port {$port} targeting '{$url}'");
-        }
-        $host = trim($parts['host']);
-        if (str_starts_with($host, '[') && str_ends_with($host, ']')) {
-            $host = substr($host, 1, -1);
-        }
-        if ($allowPrivate) {
-            return filter_var($host, FILTER_VALIDATE_IP) ? $host : null;
-        }
-        return $this->assertNotPrivateOrRestrictedHost($host);
+        return $this->guard->assertValidEndpoint($url, $allowPrivate, null, McpException::class);
     }
 
-    private function assertNotPrivateOrRestrictedHost(string $host): string
-    {
-        if ($host === 'localhost' || ctype_digit($host) || preg_match('/^(0[0-9]|0x[0-9a-fA-F])/i', $host)) {
-            throw new McpException("SSRF blocked: Restricted or ambiguous host identifier: '{$host}'");
-        }
-        if (filter_var($host, FILTER_VALIDATE_IP)) {
-            if ($this->isRestrictedIp($host)) {
-                throw new McpException("SSRF blocked: Destination targets restricted IP: {$host}");
-            }
-            return $host;
-        }
-        $resolved = [];
-        if (self::$dnsResolverForTesting !== null) {
-            $records = (self::$dnsResolverForTesting)($host);
-        } else {
-            $records = @dns_get_record($host, DNS_A | DNS_AAAA);
-        }
-        if (is_array($records)) {
-            foreach ($records as $r) {
-                if (isset($r['ip'])) { $resolved[] = $r['ip']; }
-                if (isset($r['ipv6'])) { $resolved[] = $r['ipv6']; }
-            }
-        }
-        if (empty($resolved) && self::$dnsResolverForTesting === null) {
-            $ipv4s = @gethostbynamel($host);
-            if (is_array($ipv4s)) { $resolved = $ipv4s; }
-        }
-        if (empty($resolved)) {
-            throw new McpException("SSRF blocked: Host '{$host}' could not be resolved to any IP address.");
-        }
-        foreach ($resolved as $rip) {
-            if ($this->isRestrictedIp($rip)) {
-                throw new McpException("SSRF blocked: Host '{$host}' resolves to restricted IP: {$rip}");
-            }
-        }
-        return $resolved[0];
-    }
-
-    public function isRestrictedIp(string $ip): bool
-    {
-        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-            if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
-                return true;
-            }
-            $l = ip2long($ip);
-            if ($l === false) { return true; }
-            $ranges = [
-                [0x00000000, 0xFF000000], [0x0A000000, 0xFF000000], [0x7F000000, 0xFF000000],
-                [0xA9FE0000, 0xFFFF0000], [0xAC100000, 0xFFF00000], [0xC0A80000, 0xFFFF0000],
-                [0x64400000, 0xFFC00000], [0xE0000000, 0xF0000000], [0xF0000000, 0xF0000000],
-            ];
-            foreach ($ranges as [$net, $mask]) {
-                if (($l & $mask) === $net) { return true; }
-            }
-            return false;
-        }
-        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
-            $bin = inet_pton($ip);
-            if ($bin === false) { return true; }
-            if (str_starts_with($bin, "\0\0\0\0\0\0\0\0\0\0\xFF\xFF")) {
-                return $this->isRestrictedIp((string)inet_ntop(substr($bin, 12, 4)));
-            }
-            if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
-                return true;
-            }
-            if ($bin === "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\1" || $bin === str_repeat("\0", 16)) { return true; }
-            $b0 = ord($bin[0]);
-            return ($b0 & 0xFE) === 0xFC || ($b0 === 0xFE && (ord($bin[1]) & 0xC0) === 0x80) || $b0 === 0xFF;
-        }
-        return true;
-    }
-
-    /**
-     * @return array{status: int, body: string, location?: string}
-     */
-    private function executeHttpRequest(string $url, string $payload, ?string $pinnedIp): array
-    {
-        if (!self::isCurlAvailable()) {
-            throw new McpException("Remote Streamable HTTP MCP transport requires 'ext-curl' for destination IP pinning.");
-        }
-        $hdrs = array_merge(['Content-Type: application/json', 'Accept: application/json, text/event-stream'], $this->formatHeaders($this->headers));
-        return $this->executeCurlRequest($url, $payload, $hdrs, $pinnedIp);
-    }
-
-    /**
-     * @param array<int, string> $headers
-     * @return array{status: int, body: string, location?: string}
-     */
-    private function executeCurlRequest(string $url, string $payload, array $headers, ?string $pinnedIp): array
-    {
-        $ch = curl_init($url);
-        curl_setopt_array($ch, [
-            CURLOPT_POST => true, CURLOPT_POSTFIELDS => $payload, CURLOPT_HTTPHEADER => $headers,
-            CURLOPT_RETURNTRANSFER => true, CURLOPT_HEADER => true, CURLOPT_TIMEOUT => $this->timeoutSeconds,
-            CURLOPT_CONNECTTIMEOUT => min(5, $this->timeoutSeconds), CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_SSL_VERIFYPEER => true, CURLOPT_SSL_VERIFYHOST => 2,
-        ]);
-        if ($pinnedIp !== null) {
-            $p = parse_url($url);
-            $h = $p['host'] ?? '';
-            $pt = $p['port'] ?? (($p['scheme'] ?? '') === 'https' ? 443 : 80);
-            if ($h !== '') {
-                $formattedIp = str_contains($pinnedIp, ':') && !str_starts_with($pinnedIp, '[') ? "[{$pinnedIp}]" : $pinnedIp;
-                curl_setopt($ch, CURLOPT_RESOLVE, ["{$h}:{$pt}:{$formattedIp}"]);
-            }
-        }
-        $raw = curl_exec($ch);
-        if ($raw === false) {
-            $err = curl_error($ch);
-            curl_close($ch);
-            throw new McpException("HTTP transport POST failed to '{$url}': {$err}");
-        }
-        $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $hdrSize = (int)curl_getinfo($ch, CURLINFO_HEADER_SIZE);
-        $hdr = substr((string)$raw, 0, $hdrSize);
-        $body = substr((string)$raw, $hdrSize);
-        curl_close($ch);
-        $res = ['status' => $status, 'body' => $body];
-        if (preg_match('/^Location:\s*(\S+)/im', $hdr, $m)) { $res['location'] = trim($m[1]); }
-        return $res;
-    }
-
-    /**
-     * @param array<string, string> $headers
-     * @return array<int, string>
-     */
-    private function formatHeaders(array $headers): array
-    {
-        $out = [];
-        foreach ($headers as $k => $v) { $out[] = "{$k}: {$v}"; }
-        return $out;
-    }
+    public function isRestrictedIp(string $ip): bool { return $this->guard->isRestrictedIp($ip); }
 }

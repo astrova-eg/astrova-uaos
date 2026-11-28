@@ -32,6 +32,11 @@ readonly class McpMessage
         return new self(jsonrpc: '2.0', id: $id, method: $method, params: $params);
     }
 
+    public static function notification(string $method, ?array $params = null): self
+    {
+        return new self(jsonrpc: '2.0', id: null, method: $method, params: $params);
+    }
+
     public static function response(string|int $id, mixed $result): self
     {
         return new self(jsonrpc: '2.0', id: $id, result: $result);

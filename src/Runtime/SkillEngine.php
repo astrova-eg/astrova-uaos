@@ -4,172 +4,113 @@ declare(strict_types=1);
 
 namespace UniversalAgentOS\Runtime;
 
+use UniversalAgentOS\Contracts\AuthorityPolicyInterface;
 use UniversalAgentOS\Contracts\PathResolverInterface;
 use UniversalAgentOS\Contracts\SkillEngineInterface;
+use UniversalAgentOS\Exceptions\AuthorizationDeniedException;
+use UniversalAgentOS\Exceptions\GovernanceViolationException;
 
 /**
- * Stack-aware skill discovery, dependency resolution, and relevance filtering engine.
+ * Stack-aware skill discovery, allowlist authorization, and SHA-256 tamper verification engine (REM-C-03).
  */
 class SkillEngine implements SkillEngineInterface
 {
-    private PathResolverInterface $pathResolver;
-    /** @var array<string, array<string, mixed>>|null */
-    private ?array $skillRegistry = null;
+    private SkillRegistryLoader $loader;
+    private SkillDigestVerifier $verifier;
 
-    public function __construct(PathResolverInterface $pathResolver)
-    {
-        $this->pathResolver = $pathResolver;
+    public function __construct(
+        private readonly PathResolverInterface $pathResolver,
+        private readonly AuthorityPolicyInterface $authorityPolicy,
+        ?SkillRegistryLoader $loader = null,
+        ?SkillDigestVerifier $verifier = null
+    ) {
+        $this->loader = $loader ?? new SkillRegistryLoader($pathResolver);
+        $this->verifier = $verifier ?? new SkillDigestVerifier();
     }
 
-    public function resolveSkills(
-        string $agentId,
-        string $taskPrompt,
-        array $projectProfile = [],
-        int $contextBudget = 45000
-    ): array {
-        $available = $this->listAvailableSkills();
-        $selected = [];
-        $audit = [];
+    public function resolveSkills(string $agentId, string $taskPrompt, array $projectProfile = [], int $contextBudget = 45000): array
+    {
+        $this->authorityPolicy->authorize($agentId, 'read_file', ['component' => 'skill_engine'], 'SKILL-RESOLVE');
+        [$selected, $audit] = [[], []];
+        $tech = (array)($projectProfile['technologies'] ?? []);
+        [$frontend, $database, $testing] = [(string)($tech['frontend_framework'] ?? ''), (string)($tech['database_engine'] ?? ''), (string)($tech['testing_framework'] ?? '')];
 
-        $profileTech = (array)($projectProfile['technologies'] ?? []);
-        $frontend = (string)($profileTech['frontend_framework'] ?? '');
-        $database = (string)($profileTech['database_engine'] ?? '');
-        $testing = (string)($profileTech['testing_framework'] ?? '');
-
-        foreach ($available as $skillName => $skill) {
-            $path = (string)($skill['path'] ?? '');
-            $content = file_exists($path) ? (string)file_get_contents($path) : '';
-
-            // Stack-aware exclusion checks
-            if ($this->shouldExcludeSkill($skillName, $frontend, $database, $testing)) {
-                $audit[$skillName] = [
-                    'decision' => 'EXCLUDED',
-                    'reason' => 'Incompatible with detected project stack',
-                ];
+        foreach ($this->listAvailableSkills() as $name => $skill) {
+            $content = $this->verifier->verifyAndRead((string)$skill['path'], (array)$skill['metadata']);
+            if ($this->shouldExcludeSkill($name, $frontend, $database, $testing)) {
+                $audit[$name] = ['decision' => 'EXCLUDED', 'reason' => 'Incompatible with detected project stack'];
                 continue;
             }
-
-            // Keyword relevance check
-            if ($this->isRelevant($skillName, $agentId, $taskPrompt)) {
-                $selected[$skillName] = $content;
-                $audit[$skillName] = [
-                    'decision' => 'INCLUDED',
-                    'reason' => 'Matches task objectives and project stack',
-                    'length' => strlen($content),
-                ];
+            try {
+                $this->authorityPolicy->authorizeSkill($agentId, (string)$skill['id'], 'SKILL-RESOLVE');
+            } catch (AuthorizationDeniedException) {
+                $audit[$name] = ['decision' => 'EXCLUDED', 'reason' => "Skill '{$skill['id']}' not allowlisted for agent '{$agentId}'"];
+                continue;
+            }
+            if ($this->isRelevant($name, $taskPrompt)) {
+                $selected[$name] = $content;
+                $audit[$name] = ['decision' => 'INCLUDED', 'reason' => 'Allowlisted and matches task/stack', 'length' => strlen($content)];
             } else {
-                $audit[$skillName] = [
-                    'decision' => 'EXCLUDED',
-                    'reason' => 'Irrelevant to active task and agent role',
-                ];
+                $audit[$name] = ['decision' => 'EXCLUDED', 'reason' => 'Irrelevant to active task'];
             }
         }
 
-        // Context budget enforcement
-        $totalChars = array_sum(array_map('strlen', $selected));
-        if ($totalChars > $contextBudget) {
+        if (array_sum(array_map('strlen', $selected)) > $contextBudget) {
             $selected = $this->compactSkills($selected, $contextBudget, $audit);
         }
+        return ['skills' => $selected, 'audit' => $audit, 'total_characters' => array_sum(array_map('strlen', $selected))];
+    }
 
-        return [
-            'skills' => $selected,
-            'audit' => $audit,
-            'total_characters' => array_sum(array_map('strlen', $selected)),
-        ];
+    public function loadSkillForAgent(string $agentId, string $skillIdentifier, string $runId = 'SKILL-LOAD'): string
+    {
+        $available = $this->listAvailableSkills();
+        $target = $available[$skillIdentifier] ?? null;
+        if ($target === null) {
+            foreach ($available as $entry) {
+                if ((string)$entry['id'] === $skillIdentifier) {
+                    $target = $entry;
+                    break;
+                }
+            }
+        }
+        if ($target === null) {
+            throw new GovernanceViolationException("Unknown canonical skill identifier '{$skillIdentifier}'.");
+        }
+        $this->authorityPolicy->authorizeSkill($agentId, (string)$target['id'], $runId);
+        return $this->verifier->verifyAndRead((string)$target['path'], (array)$target['metadata']);
     }
 
     public function listAvailableSkills(): array
     {
-        if ($this->skillRegistry !== null) {
-            return $this->skillRegistry;
-        }
-
-        $registry = [];
-        $registryFile = $this->pathResolver->resolveResourcePath('registry/skill-registry.json');
-        if (file_exists($registryFile)) {
-            $raw = file_get_contents($registryFile);
-            $data = is_string($raw) ? json_decode($raw, true) : [];
-            $skillsList = (array)($data['skills'] ?? []);
-
-            foreach ($skillsList as $item) {
-                $filePath = (string)($item['file_path'] ?? $item['file'] ?? '');
-                $slug = basename($filePath, '.md');
-                $name = $slug !== '' ? $slug : (string)($item['id'] ?? '');
-                $file = basename($filePath);
-                try {
-                    $resolvedPath = $this->pathResolver->resolveResourcePath("skills/{$file}");
-                } catch (\Exception) {
-                    $resolvedPath = $this->pathResolver->getPackageResourcesDir() . DIRECTORY_SEPARATOR . 'skills' . DIRECTORY_SEPARATOR . $file;
-                }
-                $registry[$name] = [
-                    'id' => $item['id'] ?? $name,
-                    'name' => $name,
-                    'path' => $resolvedPath,
-                    'metadata' => $item,
-                ];
-            }
-        }
-
-        $this->skillRegistry = $registry;
-        return $registry;
+        return $this->loader->loadAll();
     }
 
     public function isStackCompatible(array $skillMetadata, array $projectProfile): bool
     {
         $applicable = (array)($skillMetadata['applicable_stacks'] ?? []);
-        if (empty($applicable)) {
-            return true;
-        }
-
-        $tech = (array)($projectProfile['technologies'] ?? []);
-        $backend = (string)($tech['backend_framework'] ?? 'generic_php');
-
-        return in_array($backend, $applicable, true);
+        return $applicable === [] || in_array((string)(($projectProfile['technologies'] ?? [])['backend_framework'] ?? 'generic_php'), $applicable, true);
     }
 
-    private function shouldExcludeSkill(string $skillName, string $frontend, string $database, string $testing): bool
+    private function shouldExcludeSkill(string $name, string $frontend, string $database, string $testing): bool
     {
-        if ($frontend === 'filament' || $frontend === 'livewire') {
-            if (str_contains($skillName, 'vue-inertia') || str_contains($skillName, 'react')) {
-                return true;
-            }
-        } elseif ($frontend === 'vue_inertia') {
-            if (str_contains($skillName, 'filament-livewire')) {
-                return true;
-            }
-        }
-
-        if ($database === 'mysql' && str_contains($skillName, 'postgresql')) {
-            return true;
-        }
-        if ($database === 'postgresql' && str_contains($skillName, 'mysql')) {
-            return true;
-        }
-
-        if ($testing === 'pest' && str_contains($skillName, 'phpunit-generic')) {
-            return true;
-        }
-
-        return false;
+        return (in_array($frontend, ['filament', 'livewire'], true) && (str_contains($name, 'vue-inertia') || str_contains($name, 'react')))
+            || ($frontend === 'vue_inertia' && str_contains($name, 'filament-livewire'))
+            || ($database === 'mysql' && str_contains($name, 'postgresql'))
+            || ($database === 'postgresql' && str_contains($name, 'mysql'))
+            || ($testing === 'pest' && str_contains($name, 'phpunit-generic'));
     }
 
-    private function isRelevant(string $skillName, string $agentId, string $prompt): bool
+    private function isRelevant(string $name, string $prompt): bool
     {
-        // Core standards are universally relevant
-        if (in_array($skillName, ['secure-coding-standards', 'php-engineering-standards', 'laravel-engineering-standards'], true)) {
+        if (in_array($name, ['secure-coding-standards', 'php-engineering-standards', 'laravel-engineering-standards'], true)) {
             return true;
         }
-
         $p = strtolower($prompt);
-        $name = str_replace('-', ' ', $skillName);
-        $words = explode(' ', $name);
-
-        foreach ($words as $w) {
-            if (strlen($w) > 3 && str_contains($p, $w)) {
+        foreach (explode(' ', str_replace('-', ' ', $name)) as $word) {
+            if (strlen($word) > 3 && str_contains($p, $word)) {
                 return true;
             }
         }
-
         return false;
     }
 
@@ -181,17 +122,13 @@ class SkillEngine implements SkillEngineInterface
     private function compactSkills(array $skills, int $budget, array &$audit): array
     {
         $compacted = [];
-        $currentChars = 0;
-
+        $sliceLength = (int)($budget / max(1, count($skills)));
         foreach ($skills as $name => $content) {
-            $sliceLength = (int)($budget / max(1, count($skills)));
             $trimmed = substr($content, 0, $sliceLength) . "\n\n... [Skill compacted to respect token budget]";
             $compacted[$name] = $trimmed;
-            $currentChars += strlen($trimmed);
             $audit[$name]['decision'] = 'COMPACTED';
             $audit[$name]['compacted_length'] = strlen($trimmed);
         }
-
         return $compacted;
     }
 }

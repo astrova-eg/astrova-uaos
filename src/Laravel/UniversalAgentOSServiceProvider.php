@@ -4,18 +4,11 @@ declare(strict_types=1);
 
 namespace UniversalAgentOS\Laravel;
 
+use UniversalAgentOS\Audit\JsonlAuditLogWriter;
+use UniversalAgentOS\Contracts\AuditLogWriterInterface;
 use UniversalAgentOS\Contracts\EvidenceCollectorInterface;
 use UniversalAgentOS\Contracts\PathResolverInterface;
 use UniversalAgentOS\Contracts\ToolGatewayInterface;
-use UniversalAgentOS\Runtime\PathResolver;
-use UniversalAgentOS\Runtime\ProjectStorageManager;
-use UniversalAgentOS\Security\EvidenceCollector;
-use UniversalAgentOS\Security\PathValidator;
-use UniversalAgentOS\Security\PersistentNonceStore;
-use UniversalAgentOS\Security\Gate4Verifier;
-use UniversalAgentOS\Security\ToolGateway;
-use UniversalAgentOS\Runtime\Orchestrator;
-use UniversalAgentOS\Discovery\ProjectDiscoveryEngine;
 use UniversalAgentOS\Research\Contracts\DossierRepositoryInterface;
 use UniversalAgentOS\Research\Contracts\Gate0ClearanceVerifierInterface;
 use UniversalAgentOS\Research\Contracts\ResearchEngineInterface;
@@ -30,159 +23,59 @@ use UniversalAgentOS\Research\Repository\SourceRepository;
 use UniversalAgentOS\Research\Retrieval\HttpRetrievalProvider;
 use UniversalAgentOS\Research\Retrieval\RestApiRetrievalProvider;
 use UniversalAgentOS\Research\Retrieval\RetrievalManager;
-
-if (!class_exists(\Illuminate\Support\ServiceProvider::class)) {
-    abstract class BaseServiceProvider
-    {
-        /** @var mixed */
-        protected $app;
-
-        public function __construct(mixed $app = null)
-        {
-            $this->app = $app;
-        }
-
-        public function isDeferred(): bool
-        {
-            return false;
-        }
-
-        /** @return array<int, string> */
-        public function provides(): array
-        {
-            return [];
-        }
-
-        /** @return array<string, mixed> */
-        public function when(): array
-        {
-            return [];
-        }
-
-        public function callBootingCallbacks(): void
-        {
-        }
-
-        public function callBootedCallbacks(): void
-        {
-        }
-
-        /** @param array<int, class-string> $commands */
-        public function commands(array $commands): void
-        {
-        }
-    }
-    class_alias(BaseServiceProvider::class, \Illuminate\Support\ServiceProvider::class);
-}
+use UniversalAgentOS\Runtime\Orchestrator;
+use UniversalAgentOS\Runtime\PathResolver;
+use UniversalAgentOS\Security\EvidenceCollector;
+use UniversalAgentOS\Security\Gate4Verifier;
+use UniversalAgentOS\Security\Gateway\ToolGatewayFactory;
+use UniversalAgentOS\Security\Keys\PinnedEd25519KeyProvider;
+use UniversalAgentOS\Security\PathValidator;
+use UniversalAgentOS\Security\PersistentNonceStore;
+use UniversalAgentOS\Security\ToolGateway;
 
 /**
- * Optional Laravel Framework Service Provider registering UAOS singletons and Artisan commands.
+ * Strictly dev-console Laravel ServiceProvider; binds zero services in HTTP or production modes (REM-G-01).
  */
 class UniversalAgentOSServiceProvider extends \Illuminate\Support\ServiceProvider
 {
     public function register(): void
     {
-        if ($this->app === null || !method_exists($this->app, 'singleton')) {
+        if ($this->app === null || !method_exists($this->app, 'singleton') || !(new DevConsoleRegistrar())->shouldActivate($this->app)) {
             return;
         }
 
-        $this->app->singleton(PathResolverInterface::class, function () {
+        $this->app->singleton(PathResolverInterface::class, function (): PathResolver {
             $basePath = method_exists($this->app, 'basePath') ? $this->app->basePath() : null;
             return new PathResolver(projectRootDir: $basePath);
         });
         $this->app->alias(PathResolverInterface::class, PathResolver::class);
-
-        $this->app->singleton(EvidenceCollectorInterface::class, function ($app) {
-            $resolver = $app->make(PathResolverInterface::class);
-            return new EvidenceCollector($resolver);
-        });
+        $this->app->singleton(AuditLogWriterInterface::class, static fn ($app): JsonlAuditLogWriter => new JsonlAuditLogWriter($app->make(PathResolverInterface::class)));
+        $this->app->singleton(EvidenceCollectorInterface::class, static fn ($app): EvidenceCollector => new EvidenceCollector($app->make(PathResolverInterface::class), $app->make(AuditLogWriterInterface::class)));
         $this->app->alias(EvidenceCollectorInterface::class, EvidenceCollector::class);
-
-        $this->app->singleton(DossierRepositoryInterface::class, function ($app) {
-            $resolver = $app->make(PathResolverInterface::class);
-            return new ResearchDossierRepository($resolver);
-        });
+        $this->app->singleton(DossierRepositoryInterface::class, static fn ($app): ResearchDossierRepository => new ResearchDossierRepository($app->make(PathResolverInterface::class)));
         $this->app->alias(DossierRepositoryInterface::class, ResearchDossierRepository::class);
-
-        $this->app->singleton(Gate0ClearanceVerifierInterface::class, function ($app) {
-            $resolver = $app->make(PathResolverInterface::class);
-            $repo = $app->make(DossierRepositoryInterface::class);
-            $evidence = $app->make(EvidenceCollectorInterface::class);
-            return new Gate0ClearanceVerifier($repo, $resolver, $evidence);
-        });
+        $this->app->singleton(Gate0ClearanceVerifierInterface::class, static fn ($app): Gate0ClearanceVerifier => new Gate0ClearanceVerifier($app->make(DossierRepositoryInterface::class), $app->make(PathResolverInterface::class), $app->make(EvidenceCollectorInterface::class)));
         $this->app->alias(Gate0ClearanceVerifierInterface::class, Gate0ClearanceVerifier::class);
-
-        $this->app->singleton(RetrievalManager::class, function () {
-            return new RetrievalManager([
-                new HttpRetrievalProvider(),
-                new RestApiRetrievalProvider(),
-            ]);
-        });
-
-        $this->app->singleton(ResearchEngineInterface::class, function ($app) {
-            $resolver = $app->make(PathResolverInterface::class);
-            $repo = $app->make(DossierRepositoryInterface::class);
-            $verifier = $app->make(Gate0ClearanceVerifierInterface::class);
-            $retrieval = $app->make(RetrievalManager::class);
-            $evidence = $app->make(EvidenceCollectorInterface::class);
-            return new ResearchOrchestrator(
-                pathResolver: $resolver,
-                dossierRepository: $repo,
-                clearanceVerifier: $verifier,
-                retrievalManager: $retrieval,
-                evidenceCollector: $evidence
-            );
-        });
+        $this->app->singleton(RetrievalManager::class, static fn (): RetrievalManager => new RetrievalManager([new HttpRetrievalProvider(), new RestApiRetrievalProvider()]));
+        $this->app->singleton(ResearchEngineInterface::class, static fn ($app): ResearchOrchestrator => new ResearchOrchestrator(pathResolver: $app->make(PathResolverInterface::class), dossierRepository: $app->make(DossierRepositoryInterface::class), clearanceVerifier: $app->make(Gate0ClearanceVerifierInterface::class), retrievalManager: $app->make(RetrievalManager::class), evidenceCollector: $app->make(EvidenceCollectorInterface::class)));
         $this->app->alias(ResearchEngineInterface::class, ResearchOrchestrator::class);
-
-        $this->app->singleton(ToolGatewayInterface::class, function ($app) {
-            $resolver = $app->make(PathResolverInterface::class);
-            $validator = new PathValidator($resolver);
-            $nonceStore = new PersistentNonceStore($resolver);
-            $gate4 = new Gate4Verifier($resolver, $nonceStore, $validator);
-            return new ToolGateway($resolver, $validator, $gate4);
+        $this->app->singleton(ToolGatewayInterface::class, static function ($app): ToolGateway {
+            $r = $app->make(PathResolverInterface::class);
+            $v = new PathValidator($r);
+            $n = new PersistentNonceStore($r);
+            $a = $app->make(AuditLogWriterInterface::class);
+            return ToolGatewayFactory::build($r, $v, new Gate4Verifier($r, $n, $v, new PinnedEd25519KeyProvider($r), $a), $a, $n);
         });
         $this->app->alias(ToolGatewayInterface::class, ToolGateway::class);
-
-        $this->app->singleton(Orchestrator::class, function ($app) {
-            $resolver = $app->make(PathResolverInterface::class);
-            $gateway = $app->make(ToolGatewayInterface::class);
-            $evidence = $app->make(EvidenceCollectorInterface::class);
-            $research = $app->make(ResearchEngineInterface::class);
-            return new Orchestrator(
-                pathResolver: $resolver,
-                toolGateway: $gateway,
-                evidenceCollector: $evidence,
-                researchEngine: $research
-            );
-        });
-
-        $this->app->singleton(TrustEvaluatorInterface::class, function () {
-            return new TrustIntelligenceEngine();
-        });
+        $this->app->singleton(Orchestrator::class, static fn ($app): Orchestrator => new Orchestrator(pathResolver: $app->make(PathResolverInterface::class), toolGateway: $app->make(ToolGatewayInterface::class), evidenceCollector: $app->make(EvidenceCollectorInterface::class), researchEngine: $app->make(ResearchEngineInterface::class)));
+        $this->app->singleton(TrustEvaluatorInterface::class, static fn (): TrustIntelligenceEngine => new TrustIntelligenceEngine());
         $this->app->alias(TrustEvaluatorInterface::class, TrustIntelligenceEngine::class);
-
-        $this->app->singleton(SourceRegistryInterface::class, function ($app) {
-            $resolver = $app->make(PathResolverInterface::class);
-            $repo = new SourceRepository($resolver);
-            return new SourceRegistry($repo);
-        });
+        $this->app->singleton(SourceRegistryInterface::class, static fn ($app): SourceRegistry => new SourceRegistry(new SourceRepository($app->make(PathResolverInterface::class))));
         $this->app->alias(SourceRegistryInterface::class, SourceRegistry::class);
     }
 
     public function boot(): void
     {
-        if ($this->app === null || !method_exists($this->app, 'runningInConsole')) {
-            return;
-        }
-
-        if ($this->app->runningInConsole() && method_exists($this, 'commands')) {
-            $this->commands([
-                \UniversalAgentOS\Laravel\Commands\AgentOsInitCommand::class,
-                \UniversalAgentOS\Laravel\Commands\AgentOsProfileDiscoverCommand::class,
-                \UniversalAgentOS\Laravel\Commands\AgentOsRunCommand::class,
-                \UniversalAgentOS\Laravel\Commands\AgentOsGate4VerifyCommand::class,
-            ]);
-        }
+        (new DevConsoleRegistrar())->registerCommands($this, $this->app);
     }
 }

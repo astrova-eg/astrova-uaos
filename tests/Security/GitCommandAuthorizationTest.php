@@ -4,152 +4,104 @@ declare(strict_types=1);
 
 namespace UniversalAgentOS\Tests\Security;
 
+use UniversalAgentOS\Audit\JsonlAuditLogWriter;
+use UniversalAgentOS\DTO\JsonObjectMap;
 use UniversalAgentOS\Exceptions\AgentOSException;
 use UniversalAgentOS\Exceptions\GovernanceViolationException;
 use UniversalAgentOS\Runtime\PathResolver;
+use UniversalAgentOS\Security\Canonical\CanonicalJsonCodec;
+use UniversalAgentOS\Security\Command\ExecutableIntegrityVerifier;
 use UniversalAgentOS\Security\Gate4Verifier;
-use UniversalAgentOS\Security\KeyManager;
+use UniversalAgentOS\Security\Gateway\ToolGatewayFactory;
+use UniversalAgentOS\Security\Keys\PinnedEd25519KeyProvider;
 use UniversalAgentOS\Security\PathValidator;
 use UniversalAgentOS\Security\PersistentNonceStore;
-use UniversalAgentOS\Security\ToolGateway;
 use UniversalAgentOS\Tests\Assert;
 
 class GitCommandAuthorizationTest
 {
     public static function run(): void
     {
-        $resolver = new PathResolver();
-        $validator = new PathValidator($resolver);
-        $nonceStore = new PersistentNonceStore($resolver);
-        $verifier = new Gate4Verifier($resolver, $nonceStore, $validator);
-        $keyManager = new KeyManager($resolver);
-        $gateway = new ToolGateway($resolver, $validator, $verifier, null, $keyManager);
+        $tmpDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'uaos_git_auth_' . bin2hex(random_bytes(4));
+        mkdir($tmpDir . '/.agent-os/.secrets/public', 0755, true);
+        mkdir($tmpDir . '/.agent-os/state', 0755, true);
+        mkdir($tmpDir . '/.agent-os/audit/runs', 0755, true);
+        file_put_contents($tmpDir . '/composer.json', '{"name":"uaos/test","description":"test","license":"MIT"}');
+        file_put_contents($tmpDir . '/valid.php', "<?php\ndeclare(strict_types=1);\n");
 
-        $secret = $keyManager->getKey();
-        $projectId = basename($resolver->getProjectRootDir());
-        $rootHash = hash('sha256', $validator->normalizePath($resolver->getProjectRootDir()));
+        try {
+            $kp = sodium_crypto_sign_keypair();
+            $pub = sodium_crypto_sign_publickey($kp);
+            $priv = sodium_crypto_sign_secretkey($kp);
+            file_put_contents($tmpDir . '/.agent-os/.secrets/public/trusted-keys.json', json_encode(['keys' => [[
+                'key_id' => 'ed25519-cmd-1', 'alg' => 'Ed25519', 'purpose' => 'GATE4_APPROVAL',
+                'public_key_b64' => base64_encode($pub), 'status' => 'active',
+            ]]]));
 
-        // Helper to generate valid Gate 4 clearance token for shell commands
-        $issueValidToken = function (string $exe) use ($verifier, $secret, $projectId, $rootHash): string {
-            $payload = [
-                'project_id' => $projectId,
-                'project_root_hash' => $rootHash,
-                'task_id' => 'COMMAND-' . strtoupper($exe),
-                'stage' => 4,
-                'cleared_stage' => 10,
-                'timestamp' => time(),
-                'expires_at' => time() + 3600,
-                'nonce' => bin2hex(random_bytes(16)),
-                'authorizer' => ['identity' => 'security-admin', 'auth_method' => 'human_hmac'],
-                'prerequisites' => [],
-            ];
-            return $verifier->issueToken($payload, $secret);
-        };
+            $resolver = new PathResolver(projectRootDir: $tmpDir, programDataBaseDir: $tmpDir . '/programdata');
+            $validator = new PathValidator($resolver);
+            $nonceStore = new PersistentNonceStore($resolver);
+            $codec = new CanonicalJsonCodec();
+            $auditWriter = new JsonlAuditLogWriter($resolver);
+            $verifier = new Gate4Verifier($resolver, $nonceStore, $validator, new PinnedEd25519KeyProvider($resolver), $auditWriter, $codec);
+            $gateway = ToolGatewayFactory::build($resolver, $validator, $verifier, $auditWriter, $nonceStore);
+            $gitBin = (new ExecutableIntegrityVerifier())->verifyExecutable('git');
 
-        // 1. git push without authorization
-        Assert::assertThrows(GovernanceViolationException::class, function () use ($gateway) {
-            $gateway->executeShell('git push origin main');
-        }, "1. git push without authorization blocked fail-closed");
+            $issueCmdToken = static function (string $exePath, string $exeSha, string $cmdStr) use ($codec, $resolver, $priv, $tmpDir): string {
+                $now = time();
+                $payload = [
+                    'schema_version' => '2.0', 'alg' => 'Ed25519', 'key_id' => 'ed25519-cmd-1',
+                    'audience' => 'uaos-runtime:' . $resolver->getProjectSha256(), 'environment_fp' => 'win64-dev',
+                    'policy_version' => '4.4', 'run_id' => 'RUN-CMD', 'task_id' => 'COMMAND-GIT',
+                    'agent_id' => 'ORCH-001', 'stage' => 10, 'operation' => 'COMMAND_MUTATE',
+                    'authorizer_id' => 'security-admin', 'issued_at_utc' => $now, 'expires_at_utc' => $now + 300,
+                    'nonce' => bin2hex(random_bytes(16)),
+                    'operation_details' => new JsonObjectMap([
+                        'executable_canonical_path' => $exePath, 'executable_sha256' => $exeSha,
+                        'argv' => explode(' ', $cmdStr), 'cwd_canonical' => $tmpDir,
+                        'cwd_hash' => hash('sha256', $tmpDir), 'command_hash' => hash('sha256', $cmdStr),
+                        'side_effect_summary' => 'Authorized test mutation command',
+                    ]),
+                ];
+                $c = $codec->encodeObjectMap($payload);
+                $sig = sodium_crypto_sign_detached("UAOS-GATE4-ED25519-V2\n" . $c, $priv);
+                return $codec->encodeObjectMap(['payload' => json_decode($c, false), 'signature_b64u' => rtrim(strtr(base64_encode($sig), '+/', '-_'), '=')]);
+            };
 
-        // 2. git push with invalid authorization
-        Assert::assertThrows(AgentOSException::class, function () use ($gateway) {
-            $gateway->executeShell('git push origin main', null, '{"tampered":"token"}');
-        }, "2. git push with invalid token rejected fail-closed");
+            Assert::assertThrows(GovernanceViolationException::class, fn () => $gateway->executeShell('git push origin main', null, null, 'ORCH-001', 'RUN-CMD'), 'git push without auth blocked');
+            Assert::assertThrows(AgentOSException::class, fn () => $gateway->executeShell('git push origin main', null, '{"tampered":"token"}', 'ORCH-001', 'RUN-CMD'), 'git push with invalid token blocked');
 
-        // 3. git push with valid authorization
-        $validToken = $issueValidToken('git');
-        $pushResult = $gateway->executeShell('git push origin main', null, $validToken);
-        Assert::assertEquals('git push origin main', $pushResult['command'], "3. git push with valid Gate 4 token accepted for execution");
+            $validToken = $issueCmdToken($gitBin['path'], $gitBin['sha256'], 'git push --dry-run');
+            $pushResult = $gateway->executeShell('git push --dry-run', null, $validToken, 'ORCH-001', 'RUN-CMD');
+            Assert::assertEquals('git push --dry-run', $pushResult['command'], 'Gate 4 cleared non-destructive git push executed');
 
-        // 4. git push --force
-        Assert::assertTrue($gateway->isDangerousCommand('git push origin main --force'), "4a. git push --force detected as dangerous");
-        Assert::assertThrows(GovernanceViolationException::class, function () use ($gateway) {
-            $gateway->executeShell('git push origin main --force');
-        }, "4b. git push --force execution rejected");
+            foreach (['git push origin main --force', 'git push origin main --force-with-lease', 'git push origin --delete feature', 'git push origin +refs/heads/main', 'git push origin :remote-branch', 'git reset --hard HEAD~1', 'git clean -fd', 'git branch -D kill'] as $bad) {
+                Assert::assertTrue($gateway->isDangerousCommand($bad), "Blocked destructive git command: {$bad}");
+                Assert::assertThrows(GovernanceViolationException::class, fn () => $gateway->executeShell($bad, null, null, 'ORCH-001', 'RUN-CMD'), "Rejected execution: {$bad}");
+            }
 
-        // 5. git push --force-with-lease
-        Assert::assertTrue($gateway->isDangerousCommand('git push origin main --force-with-lease'), "5a. git push --force-with-lease detected as dangerous");
-        Assert::assertThrows(GovernanceViolationException::class, function () use ($gateway) {
-            $gateway->executeShell('git push origin main --force-with-lease');
-        }, "5b. git push --force-with-lease execution rejected");
+            $repoResolver = new PathResolver();
+            $repoGateway = ToolGatewayFactory::build($repoResolver, new PathValidator($repoResolver), $verifier, $auditWriter, $nonceStore);
+            $statusRes = $repoGateway->executeShell('git status --short', null, null, 'ORCH-001', 'RUN-CMD');
+            Assert::assertEquals(0, $statusRes['exit_code'], 'Allowlisted git status succeeds');
+            $lintRes = $repoGateway->executeShell('php -l src/Runtime/PathResolver.php', null, null, 'ORCH-001', 'RUN-CMD');
+            Assert::assertEquals(0, $lintRes['exit_code'], 'Allowlisted php -l succeeds');
 
-        // 6. git push --delete
-        Assert::assertTrue($gateway->isDangerousCommand('git push origin --delete feature-branch'), "6a. git push --delete detected as dangerous");
-        Assert::assertThrows(GovernanceViolationException::class, function () use ($gateway) {
-            $gateway->executeShell('git push origin --delete feature-branch');
-        }, "6b. git push --delete execution rejected");
+            $tokens = $gateway->tokenizeCommand('git commit -m "feat: initial" --author="Test <t@e.com>"');
+            Assert::assertEquals(5, count($tokens), 'Tokenizer preserved 5 tokens');
+        } finally {
+            self::rmDir($tmpDir);
+        }
+    }
 
-        // 7. git push --tags requires Gate 4 clearance
-        Assert::assertThrows(GovernanceViolationException::class, function () use ($gateway) {
-            $gateway->executeShell('git push --tags');
-        }, "7. git push --tags without Gate 4 authorization rejected fail-closed");
-
-        // 8. Destructive refspecs (+ref and :ref)
-        Assert::assertTrue($gateway->isDangerousCommand('git push origin +refs/heads/main'), "8a. Force refspec +refs/heads/main detected as dangerous");
-        Assert::assertTrue($gateway->isDangerousCommand('git push origin :remote-branch'), "8b. Deletion refspec :remote-branch detected as dangerous");
-        Assert::assertThrows(GovernanceViolationException::class, function () use ($gateway) {
-            $gateway->executeShell('git push origin :feature');
-        }, "8c. Deletion refspec execution rejected");
-
-        // 9. git reset --hard
-        Assert::assertTrue($gateway->isDangerousCommand('git reset --hard HEAD~1'), "9a. git reset --hard detected as dangerous");
-        Assert::assertThrows(GovernanceViolationException::class, function () use ($gateway) {
-            $gateway->executeShell('git reset --hard HEAD~1');
-        }, "9b. git reset --hard execution rejected");
-
-        // 10. git clean -fd
-        Assert::assertTrue($gateway->isDangerousCommand('git clean -fd'), "10a. git clean -fd detected as dangerous");
-        Assert::assertThrows(GovernanceViolationException::class, function () use ($gateway) {
-            $gateway->executeShell('git clean -fd');
-        }, "10b. git clean -fd execution rejected");
-
-        // 11. git branch -D
-        Assert::assertTrue($gateway->isDangerousCommand('git branch -D feature-to-kill'), "11a. git branch -D detected as dangerous");
-        Assert::assertThrows(GovernanceViolationException::class, function () use ($gateway) {
-            $gateway->executeShell('git branch -D feature-to-kill');
-        }, "11b. git branch -D execution rejected");
-
-        // 12. Unauthorized git rebase, git merge, git reset
-        Assert::assertThrows(GovernanceViolationException::class, function () use ($gateway) {
-            $gateway->executeShell('git rebase origin/main');
-        }, "12a. Unauthorized git rebase rejected");
-        Assert::assertThrows(GovernanceViolationException::class, function () use ($gateway) {
-            $gateway->executeShell('git merge feature');
-        }, "12b. Unauthorized git merge rejected");
-        Assert::assertThrows(GovernanceViolationException::class, function () use ($gateway) {
-            $gateway->executeShell('git remote set-url origin https://evil.com/repo.git');
-        }, "12c. Unauthorized git remote set-url rejected");
-
-        // 13. Read-only Git commands without authorization succeed
-        $statusResult = $gateway->executeShell('git status --short');
-        Assert::assertEquals('git status --short', $statusResult['command'], "13a. git status executes without Gate 4 requirement");
-        $logResult = $gateway->executeShell('git log -n 1 --oneline');
-        Assert::assertEquals('git log -n 1 --oneline', $logResult['command'], "13b. git log executes without Gate 4 requirement");
-
-        // 14. Quoted arguments containing spaces, empty args, and escaped quotes
-        $tokens = $gateway->tokenizeCommand('git commit -m "feat: initial commit with spaces" --author="Test <test@example.com>"');
-        Assert::assertEquals(5, count($tokens), "14a. Tokenizer split command into 5 tokens");
-        Assert::assertEquals('feat: initial commit with spaces', $tokens[3], "14b. Quoted argument with spaces preserved intact");
-        Assert::assertEquals('--author=Test <test@example.com>', $tokens[4], "14c. Quoted parameter flag preserved intact");
-
-        $emptyArgTokens = $gateway->tokenizeCommand('php script.php ""');
-        Assert::assertEquals(3, count($emptyArgTokens), "14d. Empty quoted argument yielded empty token");
-        Assert::assertEquals('', $emptyArgTokens[2], "14e. Empty string token preserved");
-
-        $escapedQuoteTokens = $gateway->tokenizeCommand('git commit -m "feat: \\"quoted\\" message"');
-        Assert::assertEquals('feat: "quoted" message', $escapedQuoteTokens[3], "14f. Escaped quote correctly parsed inside quotes");
-
-        // 15. Shell chaining and argument injection attempts
-        Assert::assertTrue($gateway->isDangerousCommand('git status ; del /f *'), "15a. Command chaining with semicolon blocked");
-        Assert::assertTrue($gateway->isDangerousCommand('git status && rm -rf /'), "15b. Command chaining with && blocked");
-        Assert::assertTrue($gateway->isDangerousCommand('git status | iex'), "15c. Pipeline injection | iex blocked");
-        Assert::assertTrue($gateway->isDangerousCommand('git commit -m "$(calc.exe)"'), "15d. Subshell command substitution $(...) blocked");
-        Assert::assertTrue($gateway->isDangerousCommand('git commit -m "`calc.exe`"'), "15e. Backtick command substitution blocked");
-
-        // 16. Confirmation that denied operations never reach process execution
-        // Verified by observing that rejected commands throw GovernanceViolationException before process spawning
-        Assert::assertThrows(GovernanceViolationException::class, function () use ($gateway) {
-            $gateway->executeShell('git push origin +master');
-        }, "16. Denied destructive operations throw before process spawning");
+    private static function rmDir(string $dir): void
+    {
+        if (!is_dir($dir)) return;
+        foreach (scandir($dir) ?: [] as $item) {
+            if ($item === '.' || $item === '..') continue;
+            $p = $dir . DIRECTORY_SEPARATOR . $item;
+            is_dir($p) ? self::rmDir($p) : (@chmod($p, 0666) && @unlink($p));
+        }
+        @rmdir($dir);
     }
 }

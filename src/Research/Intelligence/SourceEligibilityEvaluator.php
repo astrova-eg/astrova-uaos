@@ -7,7 +7,6 @@ namespace UniversalAgentOS\Research\Intelligence;
 use UniversalAgentOS\Research\Contracts\FreshnessEvaluatorInterface;
 use UniversalAgentOS\Research\Contracts\SourceEligibilityEvaluatorInterface;
 use UniversalAgentOS\Research\Contracts\SourceValidatorInterface;
-use UniversalAgentOS\Research\Contracts\TrustEvaluatorInterface;
 use UniversalAgentOS\Research\Models\FreshnessEvaluationResult;
 use UniversalAgentOS\Research\Models\SourceDefinition;
 use UniversalAgentOS\Research\Models\SourceEligibilityDecision;
@@ -16,14 +15,14 @@ use UniversalAgentOS\Research\Models\TrustPolicyConfiguration;
 use UniversalAgentOS\Research\Validation\SourceDefinitionValidator;
 
 /**
- * Enforces governed source eligibility policies and hard security gates.
+ * Enforces upstream source eligibility, lifecycle exclusions, freshness bounds, and secret hygiene (REM-D-01).
  */
 class SourceEligibilityEvaluator implements SourceEligibilityEvaluatorInterface
 {
-    private TrustPolicyConfiguration $policy;
-    private SourceValidatorInterface $validator;
-    private TrustIntelligenceEngine $trustEngine;
-    private FreshnessEvaluatorInterface $freshnessEngine;
+    private readonly TrustPolicyConfiguration $policy;
+    private readonly SourceValidatorInterface $validator;
+    private readonly TrustIntelligenceEngine $trustEngine;
+    private readonly FreshnessEvaluatorInterface $freshnessEngine;
 
     public function __construct(
         ?TrustPolicyConfiguration $policy = null,
@@ -39,185 +38,53 @@ class SourceEligibilityEvaluator implements SourceEligibilityEvaluatorInterface
 
     public function evaluateEligibility(SourceDefinition $source, array $context = []): SourceEligibilityDecision
     {
-        $now = isset($context['reference_time']) && is_int($context['reference_time'])
-            ? $context['reference_time']
-            : time();
-        $evaluatedAt = gmdate('Y-m-d\TH:i:s\Z', $now);
+        $now = isset($context['reference_time']) && is_int($context['reference_time']) ? $context['reference_time'] : time();
+        $evalAt = gmdate('Y-m-d\TH:i:s\Z', $now);
+        $state = $context['lifecycle_state'] ?? $source->status;
 
-        $reasons = [];
+        if ($state === SourceLifecycleState::STATE_REVOKED) {
+            return $this->deny($source->sourceId, SourceEligibilityDecision::STATUS_REVOKED, $evalAt, ['Source formally revoked.'], ["Source '{$source->sourceId}' is in REVOKED lifecycle state."]);
+        }
+        if ($state === SourceLifecycleState::STATE_SUSPENDED) {
+            return $this->deny($source->sourceId, SourceEligibilityDecision::STATUS_SUSPENDED, $evalAt, ['Source temporarily suspended.'], ["Source '{$source->sourceId}' is currently SUSPENDED."]);
+        }
+        if ($state === SourceLifecycleState::STATE_DEPRECATED || $source->status === SourceDefinition::STATUS_DEPRECATED) {
+            return new SourceEligibilityDecision($source->sourceId, SourceEligibilityDecision::STATUS_DEPRECATED, false, 0.20, 'INSUFFICIENT', 0.10, FreshnessEvaluationResult::STATE_STALE, $this->policy->policyVersion, $evalAt, ['Source is deprecated.'], ['Source marked deprecated.']);
+        }
+        if (($valErrors = $this->validator->validate($source)) !== []) {
+            return $this->deny($source->sourceId, SourceEligibilityDecision::STATUS_INELIGIBLE, $evalAt, ['Schema validation failed.'], array_map(static fn (string $e): string => "Validation defect: {$e}", $valErrors), FreshnessEvaluationResult::STATE_INVALID);
+        }
+
+        $domain = (string)($source->domains[0] ?? 'A');
+        $freshCtx = array_merge(['domain' => $domain], $context);
+        $fresh = $this->freshnessEngine->evaluateFreshness($source->lastVerifiedAt, $source, $freshCtx);
+        $trust = $this->trustEngine->evaluateSourceTrust($source, $freshCtx);
         $violations = [];
-        $conditions = [];
-
-        // 1. Hard Check: Lifecycle status override
-        $lifecycleState = $context['lifecycle_state'] ?? $source->status;
-
-        if ($lifecycleState === SourceLifecycleState::STATE_REVOKED) {
-            $violations[] = "Source '{$source->sourceId}' is in REVOKED lifecycle state.";
-            return new SourceEligibilityDecision(
-                sourceId: $source->sourceId,
-                status: SourceEligibilityDecision::STATUS_REVOKED,
-                isEligible: false,
-                trustScore: 0.0,
-                confidenceTier: 'INSUFFICIENT',
-                freshnessScore: 0.0,
-                freshnessState: FreshnessEvaluationResult::STATE_UNVERIFIED,
-                policyVersion: $this->policy->policyVersion,
-                evaluatedAt: $evaluatedAt,
-                reasons: ['Source has been formally revoked due to security or governance breach.'],
-                violations: $violations
-            );
-        }
-
-        if ($lifecycleState === SourceLifecycleState::STATE_SUSPENDED) {
-            $violations[] = "Source '{$source->sourceId}' is currently SUSPENDED.";
-            return new SourceEligibilityDecision(
-                sourceId: $source->sourceId,
-                status: SourceEligibilityDecision::STATUS_SUSPENDED,
-                isEligible: false,
-                trustScore: 0.0,
-                confidenceTier: 'INSUFFICIENT',
-                freshnessScore: 0.0,
-                freshnessState: FreshnessEvaluationResult::STATE_UNVERIFIED,
-                policyVersion: $this->policy->policyVersion,
-                evaluatedAt: $evaluatedAt,
-                reasons: ['Source is temporarily suspended pending administrative review.'],
-                violations: $violations
-            );
-        }
-
-        if ($lifecycleState === SourceLifecycleState::STATE_DEPRECATED || $source->status === SourceDefinition::STATUS_DEPRECATED) {
-            return new SourceEligibilityDecision(
-                sourceId: $source->sourceId,
-                status: SourceEligibilityDecision::STATUS_DEPRECATED,
-                isEligible: false,
-                trustScore: 0.20,
-                confidenceTier: 'INSUFFICIENT',
-                freshnessScore: 0.10,
-                freshnessState: FreshnessEvaluationResult::STATE_STALE,
-                policyVersion: $this->policy->policyVersion,
-                evaluatedAt: $evaluatedAt,
-                reasons: ['Source is deprecated; permitted only for historical audit, ineligible for new tasks.'],
-                violations: ['Source marked deprecated.']
-            );
-        }
-
-        // 2. Hard Check: Definition validation
-        $valErrors = $this->validator->validate($source);
-        if (count($valErrors) > 0) {
-            foreach ($valErrors as $err) {
-                $violations[] = "Validation defect: {$err}";
-            }
-            return new SourceEligibilityDecision(
-                sourceId: $source->sourceId,
-                status: SourceEligibilityDecision::STATUS_INELIGIBLE,
-                isEligible: false,
-                trustScore: 0.0,
-                confidenceTier: 'INSUFFICIENT',
-                freshnessScore: 0.0,
-                freshnessState: FreshnessEvaluationResult::STATE_INVALID,
-                policyVersion: $this->policy->policyVersion,
-                evaluatedAt: $evaluatedAt,
-                reasons: ['Source definition failed canonical schema validation.'],
-                violations: $violations
-            );
-        }
-
-        // 3. Evaluate Freshness
-        $domain = $source->domains[0] ?? 'A';
-        $freshContext = array_merge(['domain' => $domain], $context);
-        $freshResult = $this->freshnessEngine->evaluateFreshness($source->lastVerifiedAt, $source, $freshContext);
-        $freshScore = $freshResult->freshnessScore;
-        $freshState = $freshResult->state;
-
-        if ($freshResult->isExpired()) {
-            $violations[] = "Source evidence has expired (age: {$freshResult->ageHours}h exceeds limit).";
-        }
-
-        // 4. Evaluate Trust
-        $trustResult = $this->trustEngine->evaluateSourceTrust($source, $freshContext);
-        $trustScore = $trustResult->compositeScore;
-        $tier = $trustResult->confidenceTier;
-
-        // 5. Hard Policy: Secret Hygiene check
+        if ($fresh->isExpired()) { $violations[] = "Source evidence has expired (age: {$fresh->ageHours}h exceeds limit)."; }
         if (($source->authProfile['requires_auth'] ?? false) === true) {
             $envKey = (string)($source->authProfile['env_var_key'] ?? '');
-            if (ctype_xdigit($envKey) && strlen($envKey) >= 24) {
-                $violations[] = 'Hard policy violation: raw credential detected in auth_profile.';
-            }
+            if (ctype_xdigit($envKey) && strlen($envKey) >= 24) { $violations[] = 'Hard policy violation: raw credential detected in auth_profile.'; }
         }
-
-        // 6. Hard Check: Expired or stale evidence in critical security domains (C, B)
-        if (in_array($domain, ['B', 'C'], true) && ($freshResult->isExpired() || $freshResult->isStale())) {
-            $violations[] = "Critical security domain '{$domain}' forbids stale or expired evidence (age: {$freshResult->ageHours}h exceeds TTL {$freshResult->effectiveTtlHours}h).";
+        if (in_array($domain, ['B', 'C'], true) && ($fresh->isExpired() || $fresh->isStale())) {
+            $violations[] = "Critical security domain '{$domain}' forbids stale or expired evidence.";
         }
-
-        if (count($violations) > 0) {
-            return new SourceEligibilityDecision(
-                sourceId: $source->sourceId,
-                status: SourceEligibilityDecision::STATUS_INELIGIBLE,
-                isEligible: false,
-                trustScore: $trustScore,
-                confidenceTier: $tier,
-                freshnessScore: $freshScore,
-                freshnessState: $freshState,
-                policyVersion: $this->policy->policyVersion,
-                evaluatedAt: $evaluatedAt,
-                reasons: ['Hard policy or freshness violations prevent source eligibility.'],
-                violations: $violations
-            );
+        if ($violations !== []) {
+            return new SourceEligibilityDecision($source->sourceId, SourceEligibilityDecision::STATUS_INELIGIBLE, false, $trust->compositeScore, $trust->confidenceTier, $fresh->freshnessScore, $fresh->state, $this->policy->policyVersion, $evalAt, ['Hard policy or freshness violations prevent source eligibility.'], $violations);
         }
-
-        // 7. Tier-based Eligibility Determination
-        if ($tier === 'HIGH' || $tier === 'MODERATE') {
-            $reasons[] = "Trust score {$trustScore} ({$tier}) meets eligibility threshold with {$freshState} evidence.";
-            return new SourceEligibilityDecision(
-                sourceId: $source->sourceId,
-                status: SourceEligibilityDecision::STATUS_ELIGIBLE,
-                isEligible: true,
-                trustScore: $trustScore,
-                confidenceTier: $tier,
-                freshnessScore: $freshScore,
-                freshnessState: $freshState,
-                policyVersion: $this->policy->policyVersion,
-                evaluatedAt: $evaluatedAt,
-                reasons: $reasons
-            );
+        if ($trust->confidenceTier === 'HIGH' || $trust->confidenceTier === 'MODERATE') {
+            return new SourceEligibilityDecision($source->sourceId, SourceEligibilityDecision::STATUS_ELIGIBLE, true, $trust->compositeScore, $trust->confidenceTier, $fresh->freshnessScore, $fresh->state, $this->policy->policyVersion, $evalAt, ["Trust score {$trust->compositeScore} ({$trust->confidenceTier}) meets eligibility threshold."]);
         }
-
-        if ($tier === 'LOW') {
-            $conditions[] = 'Mandatory secondary corroboration required before accepting claims.';
-            if ($freshResult->isAging()) {
-                $conditions[] = 'Evidence is aging; upstream revalidation recommended.';
-            }
-            $reasons[] = "Trust score {$trustScore} (LOW) qualifies for conditional eligibility only.";
-            return new SourceEligibilityDecision(
-                sourceId: $source->sourceId,
-                status: SourceEligibilityDecision::STATUS_CONDITIONALLY_ELIGIBLE,
-                isEligible: true,
-                trustScore: $trustScore,
-                confidenceTier: $tier,
-                freshnessScore: $freshScore,
-                freshnessState: $freshState,
-                policyVersion: $this->policy->policyVersion,
-                evaluatedAt: $evaluatedAt,
-                reasons: $reasons,
-                conditions: $conditions
-            );
+        if ($trust->confidenceTier === 'LOW') {
+            $conds = ['Mandatory secondary corroboration required before accepting claims.'];
+            if ($fresh->isAging()) { $conds[] = 'Evidence is aging; upstream revalidation recommended.'; }
+            return new SourceEligibilityDecision($source->sourceId, SourceEligibilityDecision::STATUS_CONDITIONALLY_ELIGIBLE, true, $trust->compositeScore, $trust->confidenceTier, $fresh->freshnessScore, $fresh->state, $this->policy->policyVersion, $evalAt, ["Trust score {$trust->compositeScore} (LOW) qualifies for conditional eligibility only."], [], $conds);
         }
+        return new SourceEligibilityDecision($source->sourceId, SourceEligibilityDecision::STATUS_INELIGIBLE, false, $trust->compositeScore, $trust->confidenceTier, $fresh->freshnessScore, $fresh->state, $this->policy->policyVersion, $evalAt, ["Trust score {$trust->compositeScore} is INSUFFICIENT (< {$this->policy->thresholdLow})."]);
+    }
 
-        // INSUFFICIENT
-        $reasons[] = "Trust score {$trustScore} is INSUFFICIENT (< {$this->policy->thresholdLow}).";
-        return new SourceEligibilityDecision(
-            sourceId: $source->sourceId,
-            status: SourceEligibilityDecision::STATUS_INELIGIBLE,
-            isEligible: false,
-            trustScore: $trustScore,
-            confidenceTier: $tier,
-            freshnessScore: $freshScore,
-            freshnessState: $freshState,
-            policyVersion: $this->policy->policyVersion,
-            evaluatedAt: $evaluatedAt,
-            reasons: $reasons
-        );
+    /** @param array<int, string> $reasons @param array<int, string> $violations */
+    private function deny(string $id, string $status, string $at, array $reasons, array $violations, string $fState = FreshnessEvaluationResult::STATE_UNVERIFIED): SourceEligibilityDecision
+    {
+        return new SourceEligibilityDecision($id, $status, false, 0.0, 'INSUFFICIENT', 0.0, $fState, $this->policy->policyVersion, $at, $reasons, $violations);
     }
 }

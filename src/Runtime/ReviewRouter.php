@@ -4,50 +4,83 @@ declare(strict_types=1);
 
 namespace UniversalAgentOS\Runtime;
 
+use UniversalAgentOS\Contracts\HandoffCoordinatorInterface;
+use UniversalAgentOS\Contracts\SodPolicyInterface;
+use UniversalAgentOS\DTO\CapabilitySet;
+use UniversalAgentOS\DTO\HandoffGrant;
+use UniversalAgentOS\DTO\HandoffRequest;
+use UniversalAgentOS\Exceptions\SodViolationException;
+
 /**
- * Routes engineering deliverables to Department M independent audit agents based on separation of duties.
+ * Routes engineering deliverables to independent reviewers/auditors via SoD & HandoffCoordinator (REM-B-04).
  */
 class ReviewRouter
 {
-    /**
-     * Resolves the independent Department M auditor assigned to review the active agent's output.
-     */
-    public function routeReview(string $authorAgentId, int $stage): string
-    {
-        if ($stage === 4) {
-            return 'RVAL-001';
-        }
-        if ($stage === 6) {
-            return 'STD-001'; // Gate 2: STD-001 reviews ORCH-001
-        }
-        if ($stage === 8) {
-            return 'ARCH-001'; // Gate 3: ARCH-001 reviews LARCH-001
-        }
-        if ($stage >= 10 && $stage <= 12) {
-            return 'AUD-008'; // Gate 5: Dept M Auditor
-        }
-        if ($stage === 13) {
-            return 'ACPT-001'; // Acceptance DoD
-        }
-
-        return 'AUD-001';
+    public function __construct(
+        private readonly ?SodPolicyInterface $sodPolicy = null,
+        private readonly ?HandoffCoordinatorInterface $handoffCoordinator = null
+    ) {
     }
 
-    /**
-     * Checks if two agents violate the Separation of Duties matrix.
-     */
+    public function routeReview(string $authorAgentId, int $stage): string
+    {
+        $auditor = match (true) {
+            $stage === 4 => 'RVAL-001',
+            $stage === 6 => 'STD-001',
+            $stage === 8 => 'ARCH-001',
+            $stage >= 10 && $stage <= 12 => 'AUD-008',
+            $stage === 13 => 'ACPT-001',
+            default => 'AUD-001',
+        };
+        if ($this->violatesSeparationOfDuties($authorAgentId, $auditor)) {
+            $auditor = str_starts_with(strtoupper($authorAgentId), 'AUD') ? 'QGOV-001' : 'AUD-008';
+        }
+        return $auditor;
+    }
+
+    public function routeReviewWithHandoff(
+        string $rootRunId,
+        string $parentRunId,
+        string $taskId,
+        string $authorAgentId,
+        int $stage,
+        CapabilitySet $parentCapabilities,
+        int $hopDepth = 0
+    ): HandoffGrant {
+        $reviewer = $this->routeReview($authorAgentId, $stage);
+        $reviewAction = $stage >= 10 ? 'audit_deliverables' : 'review_artifact';
+        if ($this->handoffCoordinator === null) {
+            throw new SodViolationException('HandoffCoordinator required for auditable review delegation.');
+        }
+        $req = new HandoffRequest(
+            rootRunId: $rootRunId,
+            parentRunId: $parentRunId,
+            taskId: $taskId,
+            sourceAgentId: $authorAgentId,
+            targetAgentId: $reviewer,
+            targetRoleAction: $reviewAction,
+            requestedCapabilities: new CapabilitySet($parentCapabilities->maxAuthorityTier, array_values(array_intersect([$reviewAction, 'read_artifact'], $parentCapabilities->actions))),
+            hopDepth: $hopDepth,
+            reason: "Stage {$stage} independent review"
+        );
+        return $this->handoffCoordinator->initiateHandoff($req, $parentCapabilities);
+    }
+
     public function violatesSeparationOfDuties(string $creatorAgentId, string $auditorAgentId): bool
     {
-        // Creator cannot be their own auditor
         if (strcasecmp($creatorAgentId, $auditorAgentId) === 0) {
             return true;
         }
-
-        // Department M auditors cannot audit other Department M auditors without escalation
         if (str_starts_with(strtoupper($creatorAgentId), 'AUD') && str_starts_with(strtoupper($auditorAgentId), 'AUD')) {
             return true;
         }
-
+        if ($this->sodPolicy !== null) {
+            try {
+                $this->sodPolicy->assertAllowed('REVIEW-CHECK', 'REVIEW-CHECK', $auditorAgentId, 'audit_deliverables', ['author' => [$creatorAgentId]]);
+            } catch (SodViolationException) {
+                return true;
+            }
+        }
         return false;
     }
 }

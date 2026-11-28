@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace UniversalAgentOS\Tests\Mcp;
 
-use UniversalAgentOS\Mcp\LocalTestMcpServer;
+require_once dirname(__DIR__, 2) . '/verification/Fixtures/DiagnosticMcpServer.php';
+
+use UniversalAgentOS\Verification\Fixtures\DiagnosticMcpServer;
 use UniversalAgentOS\Mcp\McpClient;
 use UniversalAgentOS\Mcp\McpMessage;
 use UniversalAgentOS\Mcp\McpServerRegistry;
@@ -18,7 +20,7 @@ class McpAcceptanceTest
 {
     public static function run(): void
     {
-        $testServer = new LocalTestMcpServer();
+        $testServer = new DiagnosticMcpServer();
         $resolver = new PathResolver();
 
         try {

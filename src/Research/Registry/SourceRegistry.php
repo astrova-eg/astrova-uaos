@@ -20,7 +20,7 @@ use UniversalAgentOS\Research\Repository\SourceRepository;
 use UniversalAgentOS\Research\Validation\SourceDefinitionValidator;
 
 /**
- * Production-grade Source Registry managing knowledge source lifecycles and governance.
+ * Source Registry managing source validation, lifecycle transitions, eligibility, and audits (<= 150 lines).
  */
 class SourceRegistry implements SourceRegistryInterface
 {
@@ -43,188 +43,84 @@ class SourceRegistry implements SourceRegistryInterface
 
     public function register(SourceDefinition $source, string $actor = 'system'): SourceEligibilityDecision
     {
-        // 1. Prevent duplicate identities
         if ($this->repository->has($source->sourceId)) {
-            throw new InvalidArgumentException(
-                "Source ID conflict: A source with identity '{$source->sourceId}' is already registered."
-            );
+            throw new InvalidArgumentException("Source ID conflict: '{$source->sourceId}' is already registered.");
         }
-
-        // 2. Validate definition against canonical schema
         $this->validator->assertValid($source);
-
-        // 3. Persist source definition and initialize lifecycle state
         $this->repository->save($source);
-        $initialState = ($source->status === SourceDefinition::STATUS_DEPRECATED)
-            ? SourceLifecycleState::STATE_DEPRECATED
-            : SourceLifecycleState::STATE_ACTIVE;
-        $this->repository->setLifecycleState($source->sourceId, $initialState);
-
-        // 4. Record registration audit
-        $this->repository->recordAudit(SourceAuditRecord::create(
-            sourceId: $source->sourceId,
-            action: SourceAuditRecord::ACTION_REGISTER,
-            actor: $actor,
-            fromState: null,
-            toState: $initialState,
-            reason: 'Initial source registration and verification.',
-            details: ['authority_tier' => $source->authorityTier, 'domains' => $source->domains]
-        ));
-
-        // 5. Evaluate eligibility (A source is never eligible merely because it was saved)
-        $decision = $this->eligibilityEvaluator->evaluateEligibility($source, ['lifecycle_state' => $initialState]);
-
-        // 6. Record eligibility decision in audit trail
-        $this->repository->recordAudit(SourceAuditRecord::create(
-            sourceId: $source->sourceId,
-            action: SourceAuditRecord::ACTION_ELIGIBILITY_EVALUATION,
-            actor: $actor,
-            reason: 'Initial post-registration eligibility evaluation.',
-            details: $decision->toArray()
-        ));
-
+        $state = ($source->status === SourceDefinition::STATUS_DEPRECATED) ? SourceLifecycleState::STATE_DEPRECATED : SourceLifecycleState::STATE_ACTIVE;
+        $this->repository->setLifecycleState($source->sourceId, $state);
+        $this->audit($source->sourceId, SourceAuditRecord::ACTION_REGISTER, $actor, null, $state, 'Initial registration.', ['authority_tier' => $source->authorityTier, 'domains' => $source->domains]);
+        $decision = $this->eligibilityEvaluator->evaluateEligibility($source, ['lifecycle_state' => $state]);
+        $this->audit($source->sourceId, SourceAuditRecord::ACTION_ELIGIBILITY_EVALUATION, $actor, null, null, 'Post-registration eligibility check.', $decision->toArray());
         return $decision;
     }
 
     public function update(SourceDefinition $source, string $actor = 'system', string $reason = ''): SourceEligibilityDecision
     {
-        $existing = $this->repository->get($source->sourceId);
-        if ($existing === null) {
-            throw new InvalidArgumentException("Cannot update unregistered source '{$source->sourceId}'.");
+        $existing = $this->repository->get($source->sourceId) ?? throw new InvalidArgumentException("Cannot update unregistered source '{$source->sourceId}'.");
+        $state = $this->repository->getLifecycleState($source->sourceId);
+        if (SourceLifecycleState::isTerminal($state)) {
+            throw new InvalidArgumentException("Cannot update source '{$source->sourceId}' in terminal state '{$state}'.");
         }
-
-        $currentLifecycle = $this->repository->getLifecycleState($source->sourceId);
-        if (SourceLifecycleState::isTerminal($currentLifecycle)) {
-            throw new InvalidArgumentException(
-                "Cannot update source '{$source->sourceId}' in terminal state '{$currentLifecycle}'."
-            );
-        }
-
         $this->validator->assertValid($source);
         $this->repository->save($source);
-
-        $this->repository->recordAudit(SourceAuditRecord::create(
-            sourceId: $source->sourceId,
-            action: SourceAuditRecord::ACTION_UPDATE,
-            actor: $actor,
-            fromState: $currentLifecycle,
-            toState: $currentLifecycle,
-            reason: $reason !== '' ? $reason : 'Source definition updated.',
-            details: ['previous_verified_at' => $existing->lastVerifiedAt, 'new_verified_at' => $source->lastVerifiedAt]
-        ));
-
-        return $this->eligibilityEvaluator->evaluateEligibility($source, ['lifecycle_state' => $currentLifecycle]);
+        $this->audit($source->sourceId, SourceAuditRecord::ACTION_UPDATE, $actor, $state, $state, $reason !== '' ? $reason : 'Source updated.', ['previous_verified_at' => $existing->lastVerifiedAt, 'new_verified_at' => $source->lastVerifiedAt]);
+        return $this->eligibilityEvaluator->evaluateEligibility($source, ['lifecycle_state' => $state]);
     }
 
-    public function get(string $sourceId): ?SourceDefinition
+    public function get(string $sourceId): ?SourceDefinition { return $this->repository->get($sourceId); }
+    public function has(string $sourceId): bool { return $this->repository->has($sourceId); }
+
+    public function transitionState(string $sourceId, string $newState, string $reason, string $actor = 'system'): SourceEligibilityDecision
     {
-        return $this->repository->get($sourceId);
-    }
-
-    public function has(string $sourceId): bool
-    {
-        return $this->repository->has($sourceId);
-    }
-
-    public function transitionState(
-        string $sourceId,
-        string $newState,
-        string $reason,
-        string $actor = 'system'
-    ): SourceEligibilityDecision {
-        $source = $this->repository->get($sourceId);
-        if ($source === null) {
-            throw new InvalidArgumentException("Cannot transition non-existent source '{$sourceId}'.");
-        }
-
-        $currentState = $this->repository->getLifecycleState($sourceId);
-
-        // Enforce lifecycle transition rules
-        SourceLifecycleState::assertValidTransition($currentState, $newState);
+        $source = $this->repository->get($sourceId) ?? throw new InvalidArgumentException("Cannot transition non-existent source '{$sourceId}'.");
+        $current = $this->repository->getLifecycleState($sourceId);
+        SourceLifecycleState::assertValidTransition($current, $newState);
         $this->repository->setLifecycleState($sourceId, $newState);
-
-        // Synchronize operational status if deprecated or reactivated
         if ($newState === SourceLifecycleState::STATE_DEPRECATED && $source->status !== SourceDefinition::STATUS_DEPRECATED) {
             $data = $source->toArray();
             $data['status'] = SourceDefinition::STATUS_DEPRECATED;
             $source = SourceDefinition::fromArray($data);
             $this->repository->save($source);
         }
-
-        $this->repository->recordAudit(SourceAuditRecord::create(
-            sourceId: $sourceId,
-            action: SourceAuditRecord::ACTION_TRANSITION,
-            actor: $actor,
-            fromState: $currentState,
-            toState: $newState,
-            reason: $reason,
-            details: ['timestamp' => gmdate('Y-m-d\TH:i:s\Z')]
-        ));
-
+        $this->audit($sourceId, SourceAuditRecord::ACTION_TRANSITION, $actor, $current, $newState, $reason, ['timestamp' => gmdate('Y-m-d\TH:i:s\Z')]);
         return $this->eligibilityEvaluator->evaluateEligibility($source, ['lifecycle_state' => $newState]);
     }
 
     public function evaluateEligibility(string $sourceId, array $context = []): SourceEligibilityDecision
     {
-        $source = $this->repository->get($sourceId);
-        if ($source === null) {
-            throw new InvalidArgumentException("Cannot evaluate non-existent source '{$sourceId}'.");
-        }
-
-        $lifecycleState = $this->repository->getLifecycleState($sourceId);
-        $context['lifecycle_state'] = $context['lifecycle_state'] ?? $lifecycleState;
-
+        $source = $this->repository->get($sourceId) ?? throw new InvalidArgumentException("Cannot evaluate non-existent source '{$sourceId}'.");
+        $context['lifecycle_state'] = $context['lifecycle_state'] ?? $this->repository->getLifecycleState($sourceId);
         $decision = $this->eligibilityEvaluator->evaluateEligibility($source, $context);
-
-        $this->repository->recordAudit(SourceAuditRecord::create(
-            sourceId: $sourceId,
-            action: SourceAuditRecord::ACTION_ELIGIBILITY_EVALUATION,
-            actor: $context['actor'] ?? 'system',
-            reason: $context['reason'] ?? 'Periodic or on-demand eligibility evaluation.',
-            details: $decision->toArray()
-        ));
-
+        $this->audit($sourceId, SourceAuditRecord::ACTION_ELIGIBILITY_EVALUATION, (string)($context['actor'] ?? 'system'), null, null, (string)($context['reason'] ?? 'Eligibility evaluation.'), $decision->toArray());
         return $decision;
     }
 
     public function evaluateTrust(string $sourceId, array $context = []): TrustEvaluationResult
     {
-        $source = $this->repository->get($sourceId);
-        if ($source === null) {
-            throw new InvalidArgumentException("Cannot evaluate trust for non-existent source '{$sourceId}'.");
-        }
-
+        $source = $this->repository->get($sourceId) ?? throw new InvalidArgumentException("Cannot evaluate trust for non-existent source '{$sourceId}'.");
         $result = $this->trustEngine->evaluateSourceTrust($source, $context);
-
-        $this->repository->recordAudit(SourceAuditRecord::create(
-            sourceId: $sourceId,
-            action: SourceAuditRecord::ACTION_TRUST_EVALUATION,
-            actor: $context['actor'] ?? 'system',
-            reason: 'Trust evaluation executed.',
-            details: $result->toArray()
-        ));
-
+        $this->audit($sourceId, SourceAuditRecord::ACTION_TRUST_EVALUATION, (string)($context['actor'] ?? 'system'), null, null, 'Trust evaluation executed.', $result->toArray());
         return $result;
     }
 
     public function find(array $criteria = []): array
     {
         $sources = $this->repository->all($criteria);
-
-        if (isset($criteria['is_eligible'])) {
-            $wantEligible = (bool)$criteria['is_eligible'];
-            $sources = array_filter($sources, function (SourceDefinition $src) use ($wantEligible) {
-                $lifecycleState = $this->repository->getLifecycleState($src->sourceId);
-                $decision = $this->eligibilityEvaluator->evaluateEligibility($src, ['lifecycle_state' => $lifecycleState]);
-                return $decision->isEligible === $wantEligible;
-            });
-        }
-
-        return array_values($sources);
+        if (!isset($criteria['is_eligible'])) { return $sources; }
+        $want = (bool)$criteria['is_eligible'];
+        return array_values(array_filter($sources, function (SourceDefinition $src) use ($want): bool {
+            $state = $this->repository->getLifecycleState($src->sourceId);
+            return $this->eligibilityEvaluator->evaluateEligibility($src, ['lifecycle_state' => $state])->isEligible === $want;
+        }));
     }
 
-    public function getAuditHistory(string $sourceId): array
+    public function getAuditHistory(string $sourceId): array { return $this->repository->getAuditHistory($sourceId); }
+
+    /** @param array<string, mixed> $details */
+    private function audit(string $sourceId, string $action, string $actor, ?string $from, ?string $to, string $reason, array $details): void
     {
-        return $this->repository->getAuditHistory($sourceId);
+        $this->repository->recordAudit(SourceAuditRecord::create($sourceId, $action, $actor, $from, $to, $reason, $details));
     }
 }

@@ -36,7 +36,7 @@ class Gate0RuntimeIntegrationTest
         try {
             $resolver = new PathResolver(projectRootDir: $tmpDir);
             $repo = new ResearchDossierRepository(storageDir: $tmpDir . DIRECTORY_SEPARATOR . 'research');
-            $evidence = new EvidenceCollector($resolver);
+            $evidence = new EvidenceCollector($resolver, new \UniversalAgentOS\Audit\JsonlAuditLogWriter($resolver));
             $verifier = new Gate0ClearanceVerifier($repo, $resolver, $evidence);
 
             $retrievalProvider = new class implements RetrievalProviderInterface {
@@ -108,15 +108,20 @@ class Gate0RuntimeIntegrationTest
 
     private static function testScenario2Passed(Orchestrator $orchestrator, ResearchDossierRepository $repo): void
     {
+        $verifiedAt = gmdate('Y-m-d\TH:i:s\Z', time() - 3600);
         $sourceDef = new SourceDefinition(
-            sourceId: 'SRC-E2E-01',
+            sourceId: 'src-e2e-01',
             officialName: 'Authoritative Architecture Specification',
             description: 'Core architectural patterns for enterprise software',
-            owner: ['entity_name' => 'Standards Body', 'entity_type' => 'Standard Body'],
+            owner: ['entity_name' => 'Standards Body', 'institution_name' => 'Standards Body', 'entity_type' => 'Standard Body'],
             canonicalUrl: 'https://standards.example.com/arch',
             domains: ['A'],
             subdomains: ['A.01'],
-            authorityTier: 1
+            authorityTier: 1,
+            accessMechanisms: [['mechanism_type' => 'http', 'endpoint_url' => 'https://standards.example.com/arch', 'is_active' => true, 'verification_status' => 'fully_tested', 'evidence_reference' => 'Architecture Spec v1', 'verified_at' => $verifiedAt]],
+            lastVerifiedAt: $verifiedAt,
+            classificationEvidence: 'Official Domain A architectural specification',
+            verificationProfile: ['endpoint_verified' => true, 'connectivity_tested' => true]
         );
 
         // Task with valid research evidence enters the real integrated path (Stage 10 maps to L1, single source quorum)
@@ -138,10 +143,9 @@ class Gate0RuntimeIntegrationTest
 
         $result = $orchestrator->execute($task);
 
-        Assert::assertEquals('SUCCESS', $result->status, 'Scenario 2: Execution status is SUCCESS');
-        Assert::assertEquals(0, $result->exitCode, 'Scenario 2: Exit code is 0');
-        Assert::assertTrue($result->isSuccess(), 'Scenario 2: Execution succeeds');
-        Assert::assertStringContains('successfully planned and dispatched', $result->output, 'Scenario 2: Reaches dispatch boundary');
+        Assert::assertEquals('AWAITING_GATE4', $result->status, 'Scenario 2: Stage 10 without Gate 4 token pauses truthfully at AWAITING_GATE4');
+        Assert::assertEquals(3, $result->exitCode, 'Scenario 2: Awaiting Gate 4 exit code is 3');
+        Assert::assertFalse(str_contains($result->output, 'successfully planned and dispatched'), 'Scenario 2: Legacy stub message deleted');
         Assert::assertEquals('PASSED', $result->telemetry['gate_0_status'], 'Scenario 2: Telemetry records PASSED status');
 
         // Confirm real dossier was persisted with GATE_STATUS_PASSED and valid seal
@@ -181,9 +185,9 @@ class Gate0RuntimeIntegrationTest
         Assert::assertEquals(Gate0ClearanceResult::CONDITION_EXEMPT_L0, $plan['gate_0_clearance']->operationalCondition, 'Condition is EXEMPT_L0');
 
         $result = $orchestrator->execute($task);
-        Assert::assertEquals('SUCCESS', $result->status, 'Scenario 4: L0 execution succeeds');
-        Assert::assertEquals(0, $result->exitCode, 'Scenario 4: L0 exit code is 0');
-        Assert::assertStringContains('successfully planned and dispatched', $result->output, 'Scenario 4: Reaches dispatch boundary');
+        Assert::assertEquals('BLOCKED', $result->status, 'Scenario 4: Unwired L0 execute() without GateCoordinator/VerificationRunner fails closed');
+        Assert::assertEquals(2, $result->exitCode, 'Scenario 4: Blocked exit code is 2');
+        Assert::assertEquals('EXEMPT', $result->telemetry['gate_0_status'] ?? '', 'Scenario 4: Telemetry records EXEMPT status');
     }
 
     private static function recursiveRemove(string $dir): void

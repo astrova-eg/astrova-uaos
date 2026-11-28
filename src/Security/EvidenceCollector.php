@@ -4,66 +4,74 @@ declare(strict_types=1);
 
 namespace UniversalAgentOS\Security;
 
+use UniversalAgentOS\Audit\AuditEventHasher;
+use UniversalAgentOS\Contracts\AuditLogWriterInterface;
 use UniversalAgentOS\Contracts\EvidenceCollectorInterface;
 use UniversalAgentOS\Contracts\PathResolverInterface;
 use UniversalAgentOS\Research\Models\Gate0ClearanceResult;
 
 /**
- * Audit and evidence collection engine generating structured JSON and Markdown execution reports.
- *
- * Implements strict telemetry hygiene with automatic secret redaction and RDEI Gate 0 tracking.
+ * Continuous append-only evidence collector forwarding events monotonically to AuditLogWriterInterface (REM-F-01).
  */
 class EvidenceCollector implements EvidenceCollectorInterface
 {
-    private PathResolverInterface $pathResolver;
     private ?string $activeSessionId = null;
     private ?string $activeTaskId = null;
     private ?string $activeAgentId = null;
     private ?string $activeDeptId = null;
     private ?string $activeAdapterId = null;
     private int $sessionStartTimestamp = 0;
-    /** @var array<int, array<string, mixed>> */
-    private array $events = [];
+    /** @var array<string, array<int, array<string, mixed>>> */
+    private array $eventsByTask = [];
 
-    private const SENSITIVE_KEY_PATTERNS = [
-        'password', 'secret', 'token', 'bearer',
-        'api_key', 'access_token', 'client_secret', 'private_key',
-        'secret_key', 'auth_key', 'access_key', 'encryption_key',
-    ];
-
-    public function __construct(PathResolverInterface $pathResolver)
-    {
-        $this->pathResolver = $pathResolver;
+    public function __construct(
+        private readonly PathResolverInterface $pathResolver,
+        private readonly AuditLogWriterInterface $auditWriter,
+        private readonly AuditEventHasher $hasher = new AuditEventHasher(),
+        private readonly ResearchEvidenceAdapter $reportAdapter = new ResearchEvidenceAdapter()
+    ) {
     }
 
-    public function startSession(
-        string $taskId,
-        string $agentId,
-        string $departmentId,
-        string $adapterId
-    ): string {
+    public function startSession(string $taskId, string $agentId, string $departmentId, string $adapterId): string
+    {
         $this->activeTaskId = $taskId;
         $this->activeAgentId = $agentId;
         $this->activeDeptId = $departmentId;
         $this->activeAdapterId = $adapterId;
         $this->sessionStartTimestamp = time();
         $this->activeSessionId = 'sess_' . date('Ymd_His') . '_' . bin2hex(random_bytes(4));
-        $this->events = [];
+        $this->eventsByTask[$taskId] ??= [];
+
+        $this->auditWriter->appendEvent($this->sanitizeRunId($taskId), 'SESSION_STARTED', [
+            'session_id' => $this->activeSessionId,
+            'task_id' => $taskId,
+            'agent_id' => $agentId,
+            'department_id' => $departmentId,
+            'adapter_id' => $adapterId,
+        ]);
 
         return $this->activeSessionId;
     }
 
-    public function recordEvent(
-        string $operation,
-        string $targetResource,
-        string $permissionDecision,
-        array $details = []
-    ): void {
-        $cleanTarget = $this->redactSensitiveString($targetResource);
-        $cleanDetails = $this->redactSensitiveData($details);
+    public function recordEvent(string $operation, string $targetResource, string $permissionDecision, array $details = []): void
+    {
+        $cleanTarget = $this->hasher->sanitizeString($targetResource);
+        /** @var array<string, mixed> $cleanDetails */
+        $cleanDetails = $this->hasher->sanitizeForAudit($details);
+        $taskId = $this->activeTaskId ?? 'unscoped';
 
-        $this->events[] = [
-            'timestamp' => date('c'),
+        $auditEvent = $this->auditWriter->appendEvent($this->sanitizeRunId($taskId), $operation, [
+            'session_id' => $this->activeSessionId,
+            'task_id' => $taskId,
+            'target_resource' => $cleanTarget,
+            'permission_decision' => $permissionDecision,
+            'details' => $cleanDetails,
+        ]);
+
+        $this->eventsByTask[$taskId][] = [
+            'seq' => $auditEvent->seq,
+            'entry_hash' => $auditEvent->entryHash,
+            'timestamp' => $auditEvent->timestampUtc,
             'operation' => $operation,
             'target_resource' => $cleanTarget,
             'permission_decision' => $permissionDecision,
@@ -71,85 +79,48 @@ class EvidenceCollector implements EvidenceCollectorInterface
         ];
     }
 
-    /**
-     * Records a specialized RDEI research event.
-     *
-     * @param array<string, mixed> $details
-     */
-    public function recordResearchEvent(
-        string $operation,
-        string $targetResource,
-        string $permissionDecision,
-        array $details = []
-    ): void {
+    /** @param array<string, mixed> $details */
+    public function recordResearchEvent(string $operation, string $targetResource, string $permissionDecision, array $details = []): void
+    {
         $this->recordEvent($operation, $targetResource, $permissionDecision, $details);
     }
 
-    /**
-     * Authoritatively records a Gate 0 clearance decision event.
-     */
     public function recordGate0Decision(Gate0ClearanceResult $clearance): void
     {
         $decision = $clearance->isCleared() ? 'PERMITTED' : 'REJECTED';
-        $details = [
-            'status' => $clearance->status,
-            'task_id' => $clearance->taskId,
-            'dossier_id' => $clearance->dossierId,
-            'dossier_hash' => $clearance->dossierHash,
-            'reason' => $clearance->reason,
-            'violations' => $clearance->violations,
-            'operational_condition' => $clearance->operationalCondition,
-            'audit_details' => $clearance->auditDetails,
-        ];
-
-        $this->recordEvent('GATE_0_EVALUATED', "rdei://tasks/{$clearance->taskId}/gate0", $decision, $details);
+        $this->recordEvent('GATE_0_EVALUATED', "rdei://tasks/{$clearance->taskId}/gate0", $decision, $this->reportAdapter->formatGate0Details($clearance));
     }
 
     public function endSession(string $status, string $summary): array
     {
         $duration = time() - $this->sessionStartTimestamp;
         $taskId = $this->activeTaskId ?? 'TASK-' . date('Ymd-His');
-        $dateStr = date('Ymd-His');
+        $cleanSummary = $this->hasher->sanitizeString($summary);
+        $events = $this->eventsByTask[$taskId] ?? [];
 
-        $evidenceDir = $this->pathResolver->getProjectReportsDir() . '/../evidence';
-        $reportsDir = $this->pathResolver->getProjectReportsDir();
-
-        if (!is_dir($evidenceDir)) {
-            mkdir($evidenceDir, 0755, true);
-        }
-        if (!is_dir($reportsDir)) {
-            mkdir($reportsDir, 0755, true);
-        }
-
-        $sessionData = [
+        $this->auditWriter->appendEvent($this->sanitizeRunId($taskId), 'SESSION_ENDED', [
             'session_id' => $this->activeSessionId,
-            'project_id' => basename($this->pathResolver->getProjectRootDir()),
             'task_id' => $taskId,
-            'agent_id' => $this->activeAgentId,
-            'department_id' => $this->activeDeptId,
-            'adapter_id' => $this->activeAdapterId,
             'status' => $status,
-            'summary' => $this->redactSensitiveString($summary),
             'duration_seconds' => $duration,
-            'events_count' => count($this->events),
-            'events' => $this->events,
-        ];
+            'events_count' => count($events),
+            'summary' => $cleanSummary,
+        ]);
 
-        $jsonFile = $evidenceDir . DIRECTORY_SEPARATOR . "exec-{$dateStr}-{$taskId}.json";
-        $mdFile = $reportsDir . DIRECTORY_SEPARATOR . "EXEC-{$dateStr}-{$taskId}.md";
-
-        file_put_contents($jsonFile, (string)json_encode($sessionData, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
-
-        $mdContent = $this->generateMarkdownReport($sessionData);
-        file_put_contents($mdFile, $mdContent);
-
+        $reports = $this->reportAdapter->writeSessionReports(
+            $this->pathResolver,
+            $this->activeSessionId,
+            $taskId,
+            $this->activeAgentId,
+            $this->activeDeptId,
+            $this->activeAdapterId,
+            $status,
+            $cleanSummary,
+            $duration,
+            $events
+        );
         $this->activeSessionId = null;
-        $this->events = [];
-
-        return [
-            'json' => $jsonFile,
-            'md' => $mdFile,
-        ];
+        return $reports;
     }
 
     public function getActiveSessionId(): ?string
@@ -157,102 +128,15 @@ class EvidenceCollector implements EvidenceCollectorInterface
         return $this->activeSessionId;
     }
 
-    /**
-     * @return array<int, array<string, mixed>>
-     */
-    public function getEvents(): array
+    /** @return array<int, array<string, mixed>> */
+    public function getEvents(?string $taskId = null): array
     {
-        return $this->events;
+        return $this->eventsByTask[$taskId ?? ($this->activeTaskId ?? 'unscoped')] ?? [];
     }
 
-    private function generateMarkdownReport(array $session): string
+    private function sanitizeRunId(string $taskId): string
     {
-        $md = "# Agent Execution Report: {$session['task_id']}\n\n";
-        $md .= "- **Session ID:** `{$session['session_id']}`\n";
-        $md .= "- **Project:** `{$session['project_id']}`\n";
-        $md .= "- **Agent:** `{$session['agent_id']}` (`{$session['department_id']}`)\n";
-        $md .= "- **Adapter:** `{$session['adapter_id']}`\n";
-        $md .= "- **Status:** **{$session['status']}**\n";
-        $md .= "- **Duration:** {$session['duration_seconds']}s\n\n";
-        $md .= "## Summary\n\n{$session['summary']}\n\n";
-
-        // Gate 0 & Research Governance Highlights
-        $researchEvents = array_filter(
-            $session['events'],
-            static fn (array $e) => str_starts_with((string)$e['operation'], 'GATE_0_') || str_starts_with((string)$e['operation'], 'RESEARCH_')
-        );
-
-        if (!empty($researchEvents)) {
-            $md .= "## Research & Gate 0 Governance\n\n";
-            $md .= "| Operation | Decision | Target | Key Details |\n";
-            $md .= "|---|---|---|---|\n";
-            foreach ($researchEvents as $re) {
-                $statusDetail = (string)($re['details']['status'] ?? $re['details']['reason'] ?? '');
-                $md .= "| `{$re['operation']}` | `{$re['permission_decision']}` | `{$re['target_resource']}` | {$statusDetail} |\n";
-            }
-            $md .= "\n";
-        }
-
-        $md .= "## Execution Events (" . count($session['events']) . ")\n\n";
-        $md .= "| Time | Operation | Decision | Target |\n";
-        $md .= "|---|---|---|---|\n";
-
-        foreach ($session['events'] as $evt) {
-            $target = basename((string)$evt['target_resource']);
-            $md .= "| {$evt['timestamp']} | `{$evt['operation']}` | `{$evt['permission_decision']}` | `{$target}` |\n";
-        }
-
-        return $md;
-    }
-
-    /**
-     * Recursively redacts sensitive keys and values from telemetry data.
-     */
-    private function redactSensitiveData(mixed $data): mixed
-    {
-        if (is_array($data)) {
-            $cleaned = [];
-            foreach ($data as $key => $val) {
-                if (is_string($key) && $this->isSensitiveKey($key)) {
-                    $cleaned[$key] = '[REDACTED]';
-                } else {
-                    $cleaned[$key] = $this->redactSensitiveData($val);
-                }
-            }
-            return $cleaned;
-        }
-
-        if (is_string($data)) {
-            return $this->redactSensitiveString($data);
-        }
-
-        return $data;
-    }
-
-    private function isSensitiveKey(string $key): bool
-    {
-        $lower = strtolower($key);
-        if ($lower === 'key' || $lower === 'auth') {
-            return true;
-        }
-        foreach (self::SENSITIVE_KEY_PATTERNS as $pattern) {
-            if (str_contains($lower, $pattern)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private function redactSensitiveString(string $input): string
-    {
-        // Redact Authorization headers or Bearer tokens
-        $pattern = '/(bearer\s+)[A-Za-z0-9_\-\.]{8,}/i';
-        $redacted = (string)preg_replace($pattern, '$1[REDACTED]', $input);
-
-        // Redact credentials in URLs: https://user:pass@host
-        $urlPattern = '/(https?:\/\/[^\/:]+:)[^@]+@/i';
-        $redacted = (string)preg_replace($urlPattern, '$1[REDACTED]@', $redacted);
-
-        return $redacted;
+        $clean = (string)preg_replace('/[^A-Za-z0-9_.\-]/', '_', $taskId);
+        return ($clean === '' || $clean === '.' || $clean === '..') ? 'unscoped' : substr($clean, 0, 96);
     }
 }

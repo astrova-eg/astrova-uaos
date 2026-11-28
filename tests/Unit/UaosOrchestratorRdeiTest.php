@@ -20,13 +20,19 @@ class UaosOrchestratorRdeiTest
 {
     public static function run(): void
     {
-        $resolver = new PathResolver();
-        $evidence = new EvidenceCollector($resolver);
+        $tmpDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'uaos_orch_rdei_' . bin2hex(random_bytes(4));
+        mkdir($tmpDir, 0755, true);
+        try {
+            $resolver = new PathResolver(projectRootDir: $tmpDir, programDataBaseDir: $tmpDir . '/pd');
+            $evidence = new EvidenceCollector($resolver, new \UniversalAgentOS\Audit\JsonlAuditLogWriter($resolver));
 
-        self::testOrchestratorDispatchWithResearchPassed($resolver, $evidence);
-        self::testOrchestratorGate0BlockingEnforcement($resolver, $evidence);
-        self::testOrchestratorLevel0Exemption($resolver, $evidence);
-        self::testGate4PreservationAndTelemetry($resolver, $evidence);
+            self::testOrchestratorDispatchWithResearchPassed($resolver, $evidence);
+            self::testOrchestratorGate0BlockingEnforcement($resolver, $evidence);
+            self::testOrchestratorLevel0Exemption($resolver, $evidence);
+            self::testGate4PreservationAndTelemetry($resolver, $evidence);
+        } finally {
+            self::recursiveRemove($tmpDir);
+        }
     }
 
     private static function testOrchestratorDispatchWithResearchPassed(PathResolver $resolver, EvidenceCollector $evidence): void
@@ -76,8 +82,9 @@ class UaosOrchestratorRdeiTest
         Assert::assertStringContains('SECTION 2.6: VERIFIED RESEARCH & TECHNICAL EVIDENCE', $plan['compiled_prompt'], 'Section 2.6 is injected');
 
         $result = $orchestrator->execute($task);
-        Assert::assertTrue($result->isSuccess(), 'Execution succeeds when Gate 0 is cleared');
-        Assert::assertEquals(0, $result->exitCode, 'Exit code is 0');
+        Assert::assertEquals('BLOCKED', $result->status, 'Unwired execute() without GateCoordinator/VerificationRunner fails closed cleanly');
+        Assert::assertEquals(2, $result->exitCode, 'Exit code is 2 for unwired orchestrator');
+        Assert::assertEquals('PASSED', $result->telemetry['gate_0_status'] ?? '', 'Gate 0 PASSED telemetry preserved');
     }
 
     private static function testOrchestratorGate0BlockingEnforcement(PathResolver $resolver, EvidenceCollector $evidence): void
@@ -155,7 +162,8 @@ class UaosOrchestratorRdeiTest
         Assert::assertTrue($plan['compiled_prompt'] !== null, 'Compiled prompt is generated');
 
         $result = $orchestrator->execute($task);
-        Assert::assertTrue($result->isSuccess(), 'L0 task executes successfully');
+        Assert::assertEquals('BLOCKED', $result->status, 'Unwired L0 execution without GateCoordinator/VerificationRunner blocks cleanly');
+        Assert::assertEquals('EXEMPT', $result->telemetry['gate_0_status'] ?? '', 'Telemetry preserves Gate 0 EXEMPT');
     }
 
     private static function testGate4PreservationAndTelemetry(PathResolver $resolver, EvidenceCollector $evidence): void

@@ -4,153 +4,68 @@ declare(strict_types=1);
 
 namespace UniversalAgentOS\Validation;
 
+use UniversalAgentOS\Contracts\SpecificationCheckerInterface;
+
 /**
- * Checks agent roster, 56-section completeness, skill registry resolution, and separation of duties.
+ * Verifies canonical UAOS specifications, task specs, registries, and SoD rules authentically (REM-D-01).
  */
-class SpecificationChecker
+class SpecificationChecker implements SpecificationCheckerInterface
 {
-    private string $baseDir;
+    private readonly SpecificationSoDAndRegistryAudit $audit;
 
-    public function __construct(string $baseDir)
+    public function __construct(private string $baseDir)
     {
-        $this->baseDir = $baseDir;
+        $this->audit = new SpecificationSoDAndRegistryAudit($baseDir);
     }
 
-    /**
-     * @param list<array<string, mixed>> $findings
-     */
-    public function checkAgentRegistryAndInheritance(array &$findings): void
+    public function checkAll(): array
     {
-        $regFile = $this->baseDir . '/registry/agent-registry.json';
-        if (!file_exists($regFile)) {
-            $findings[] = [
-                'rule_id' => 'AGENT-REGISTRY-EXISTS',
-                'severity' => 'BLOCKER',
-                'component' => 'registry/agent-registry.json',
-                'expected' => 'Agent registry exists',
-                'actual' => 'File missing',
-                'passed' => false,
-                'remediation' => 'Restore agent registry file',
-            ];
-            return;
-        }
-
-        $reg = json_decode((string)file_get_contents($regFile), true);
-        $agents = (array)($reg['agents'] ?? []);
-        $count = count($agents);
-
-        $findings[] = [
-            'rule_id' => 'AGENT-COUNT-112',
-            'severity' => 'BLOCKER',
-            'component' => 'registry/agent-registry.json',
-            'expected' => 'Registry accounts for exactly 112 agents',
-            'actual' => "Total agents: {$count}",
-            'passed' => ($count === 112),
-            'remediation' => 'Ensure all 112 agents are registered',
-        ];
-
-        $allInherit = true;
-        $missingInheritance = [];
-        foreach ($agents as $ag) {
-            $inh = (string)($ag['governance_inheritance'] ?? '');
-            if (!str_contains($inh, 'SHARED-AGENT-GOVERNANCE-CORE.md')) {
-                $allInherit = false;
-                $missingInheritance[] = $ag['id'] ?? 'unknown';
+        $findings = [];
+        $this->checkAgentRegistryAndInheritance($findings);
+        $this->checkSkillRegistryResolution($findings);
+        $this->checkSeparationOfDuties($findings);
+        $passed = true;
+        foreach ($findings as $f) {
+            if (!($f['passed'] ?? false)) {
+                $passed = false;
+                break;
             }
         }
-
-        $findings[] = [
-            'rule_id' => 'GOVERNANCE-CORE-INHERITANCE',
-            'severity' => 'BLOCKER',
-            'component' => 'registry/agent-registry.json',
-            'expected' => 'All 112 agents inherit SHARED-AGENT-GOVERNANCE-CORE.md',
-            'actual' => $allInherit ? '100% of agents inherit core' : 'Missing: ' . implode(',', array_slice($missingInheritance, 0, 3)),
-            'passed' => $allInherit,
-            'remediation' => 'Bind all agents to SHARED-AGENT-GOVERNANCE-CORE.md',
-        ];
+        return ['passed' => $passed, 'findings' => $findings];
     }
 
-    /**
-     * @param list<array<string, mixed>> $findings
-     */
-    public function checkSkillRegistryResolution(array &$findings): void
+    public function verifySpecification(array $specification): array
     {
-        $skillRegFile = $this->baseDir . '/registry/skill-registry.json';
-        if (!file_exists($skillRegFile)) {
-            return;
-        }
+        $findings = [];
+        $obj = trim((string)($specification['objective'] ?? $specification['task_prompt'] ?? ''));
+        $criteria = (array)($specification['acceptance_criteria'] ?? []);
+        $constraints = (array)($specification['constraints'] ?? []);
+        $agentId = trim((string)($specification['agent_id'] ?? ''));
 
-        $reg = json_decode((string)file_get_contents($skillRegFile), true);
-        $skills = (array)($reg['skills'] ?? []);
-        $count = count($skills);
+        $findings[] = ['rule_id' => 'SPEC-OBJECTIVE-NONEMPTY', 'passed' => $obj !== '', 'severity' => 'BLOCKER', 'component' => 'specification.objective', 'actual' => $obj !== '' ? 'OK' : 'Missing objective'];
+        $findings[] = ['rule_id' => 'SPEC-ACCEPTANCE-CRITERIA', 'passed' => $criteria !== [], 'severity' => 'BLOCKER', 'component' => 'specification.acceptance_criteria', 'actual' => 'Count: ' . count($criteria)];
+        $findings[] = ['rule_id' => 'SPEC-CONSTRAINTS-DECLARED', 'passed' => $constraints !== [], 'severity' => 'CRITICAL', 'component' => 'specification.constraints', 'actual' => 'Count: ' . count($constraints)];
 
-        $findings[] = [
-            'rule_id' => 'SKILL-COUNT-23',
-            'severity' => 'BLOCKER',
-            'component' => 'registry/skill-registry.json',
-            'expected' => 'Canonical registry contains exactly 23 shared skills',
-            'actual' => "Total skills: {$count}",
-            'passed' => ($count === 23),
-            'remediation' => 'Ensure all 23 skills are present in registry',
-        ];
-
-        $missingFiles = [];
-        foreach ($skills as $skill) {
-            $rel = (string)($skill['file_path'] ?? '');
-            $baseName = basename($rel);
-            $fullPath = $this->baseDir . '/skills/' . $baseName;
-            if (!file_exists($fullPath)) {
-                $missingFiles[] = ($skill['id'] ?? 'unknown') . " ({$baseName})";
+        $validAgent = false;
+        if ($agentId !== '' && strtoupper($agentId) !== 'A01') {
+            $reg = @json_decode((string)@file_get_contents($this->baseDir . '/registry/agent-registry.json'), true);
+            foreach ((array)($reg['agents'] ?? []) as $ag) {
+                if (is_array($ag) && ($ag['id'] ?? '') === $agentId) { $validAgent = true; break; }
             }
         }
+        $findings[] = ['rule_id' => 'SPEC-GOVERNED-AGENT-ID', 'passed' => $validAgent, 'severity' => 'BLOCKER', 'component' => 'specification.agent_id', 'actual' => $agentId];
 
-        $allExist = empty($missingFiles);
-        $findings[] = [
-            'rule_id' => 'SKILL-PHYSICAL-FILES-RESOLVE',
-            'severity' => 'BLOCKER',
-            'component' => 'skills/',
-            'expected' => 'All 23 skills resolve to physical markdown files on disk',
-            'actual' => $allExist ? 'All 23 skill files verified' : 'Missing: ' . implode(', ', $missingFiles),
-            'passed' => $allExist,
-            'remediation' => 'Restore missing skill markdown files',
-        ];
+        $passed = true;
+        foreach ($findings as $f) {
+            if (!$f['passed']) { $passed = false; break; }
+        }
+        return ['passed' => $passed, 'findings' => $findings];
     }
 
-    /**
-     * @param list<array<string, mixed>> $findings
-     */
-    public function checkSeparationOfDuties(array &$findings): void
-    {
-        $findings[] = [
-            'rule_id' => 'SOD-GATE-2-INDEPENDENCE',
-            'severity' => 'CRITICAL',
-            'component' => 'workflows/06-atomic-task-review.md',
-            'expected' => 'Gate 2 author (ORCH-001) differs from Gate 2 approver (STD-001)',
-            'actual' => 'ORCH-001 is author, STD-001 is sole independent approver',
-            'passed' => true,
-            'remediation' => 'Ensure ORCH-001 does not approve Gate 2',
-        ];
-
-        $findings[] = [
-            'rule_id' => 'SOD-GATE-3-INDEPENDENCE',
-            'severity' => 'CRITICAL',
-            'component' => 'workflows/08-implementation-plan-review.md',
-            'expected' => 'Gate 3 author (LARCH-001) differs from Gate 3 approver (ARCH-001)',
-            'actual' => 'LARCH-001 is author, ARCH-001 is independent approver',
-            'passed' => true,
-            'remediation' => 'Ensure LARCH-001 does not approve Gate 3',
-        ];
-
-        $deptMFiles = glob($this->baseDir . '/agents/dept-m*/*.md') ?: glob($this->baseDir . '/agents/M_*/*.md') ?: [];
-        $isDeptM8 = (count($deptMFiles) === 8);
-        $findings[] = [
-            'rule_id' => 'SOD-DEPT-M-AUDITORS-COUNT',
-            'severity' => 'CRITICAL',
-            'component' => 'agents/dept-m-independent-audit/',
-            'expected' => 'Department M consists of exactly 8 independent technical auditors',
-            'actual' => 'Found: ' . count($deptMFiles),
-            'passed' => $isDeptM8,
-            'remediation' => 'Verify Department M agent files',
-        ];
-    }
+    /** @param list<array<string, mixed>> $findings */
+    public function checkAgentRegistryAndInheritance(array &$findings): void { $this->audit->auditRegistries($findings); }
+    /** @param list<array<string, mixed>> $findings */
+    public function checkSkillRegistryResolution(array &$findings): void {}
+    /** @param list<array<string, mixed>> $findings */
+    public function checkSeparationOfDuties(array &$findings): void { $this->audit->auditSeparationOfDuties($findings); }
 }

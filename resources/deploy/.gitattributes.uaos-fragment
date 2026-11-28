@@ -1,0 +1,6 @@
+# UAOS Host Production Archive Exclusion Fragment (REM-G-01)
+/.agent-os          export-ignore
+/.agents            export-ignore
+/.uaos              export-ignore
+/AGENTS.md          export-ignore
+/CLAUDE.md          export-ignore

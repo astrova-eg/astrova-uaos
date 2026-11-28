@@ -1,41 +1,30 @@
 # Universal Agent Operating System: File Size Governance Policy
 
 **Document ID:** GOV-POL-009  
-**Authority:** Constitutional Invariant & Technical Architecture (ARCH-UAOS-002)  
-**Standard Limit:** 300 Physical Lines per Executable Code File  
+**Authority:** Constitutional Invariant & Technical Architecture (ARCH-UAOS-002 / Section 6)  
+**Standard Limit:** 150 Physical Lines per Executable Code File  
 
 ---
 
-## 1. Authoritative Standard
+## 1. Authoritative 150-Line Ceiling & Counting Algorithm
 
-The approved standard across the Universal Agent Operating System is:
-**A default maximum of 300 lines per executable code file.**
+The mandatory limit across UAOS and new/modified host files is **150 physical lines** (`PhysicalLineCounter`):
+1. Empty content (`0` bytes) = `0` lines.
+2. Normalize `\r\n` and `\r` to `\n`.
+3. Strip at most one single trailing `\n`.
+4. Count remaining `\n` characters `+ 1`.
 
-This ceiling applies to all production and test executable code files, including PHP, JavaScript, TypeScript, PowerShell (`.ps1`), and shell scripts.
+## 2. Four-Tier Governance Scope
 
-## 2. Rationale and Architecture
+- **Tier A (UAOS Package Executables):** `src/`, `bin/`, `tests/`, `verification/`, `scripts/`, `templates/` (`<= 150` lines strict).
+- **Tier B (New or Modified Host Application Code):** `app/`, `bootstrap/`, `config/`, `database/`, `routes/`, `resources/` including Blade `@php/@endphp`, `<?php ?>`, and executable `<script>` blocks excluding JSON/importmap data scripts (`<= 150` lines strict).
+- **Tier C (Signed Host Baseline Exemption):** Pre-existing unmodified host configs/migrations/manifests attested by Ed25519-signed `.agent-os/governance/host-baseline-manifest.json`. Any 1-byte modification upgrades the file to Tier B (`<= 150`).
+- **Tier D (Exclusions):** `vendor/`, `node_modules/`, `bootstrap/cache/`, `.git/`, non-executable `.md`/`.lock`, and compact/signed catalogs (`<= 150`-line catalogs or signed Tier D exception).
 
-1. **High Cohesion & Single Responsibility:** Keeping files under 300 lines forces clean class decomposition, explicit collaborators, and focused domain abstractions.
-2. **Preventing Monolithic Degradation:** Large files obscure architectural boundaries, introduce tight coupling, and increase the likelihood of race conditions and merge conflicts.
-3. **Auditability & Verification:** Automated tools and human auditors can inspect and verify small, focused components rapidly without cognitive overload.
+## 3. Zero Production Coupling (`ProductionCouplingScanner`)
 
-## 3. Scope and Exclusions
+Laravel production files (`app/`, `bootstrap/`, `config/`, `database/`, `routes/`, `resources/`, `bootstrap/providers.php`, and `composer.json::require`) MUST contain zero `UniversalAgentOS\*`, `RunnerBridgeClient`, `Orchestrator`, or `.agent-os/` references. UAOS belongs strictly in `require-dev`.
 
-- **In Scope (Strictly Enforced):**
-  - All PHP source and test files (`src/**/*.php`, `tests/**/*.php`, `bin/*`).
-  - All PowerShell scripts (`scripts/*.ps1`, `templates/*.ps1`).
-  - All frontend script files (`.js`, `.ts`).
+## 4. Non-Delegable Human Exceptions & Fragmentation Review
 
-- **Out of Scope (Excluded):**
-  - Markdown documentation and specifications (`.md`).
-  - JSON and YAML schema / configuration definitions (`.json`, `.yaml`, `.yml`).
-  - Generated lockfiles (`composer.lock`, `package-lock.json`).
-
-## 4. Exception Policy & Governance
-
-Any executable code file exceeding 300 lines requires:
-1. **Documented Technical Justification:** Architectural explanation of why decomposition into collaborators is impractical or harmful.
-2. **Prior Explicit Human Approval:** Validated Gate 4 authorization token or signed exception.
-3. **Auditable Exception Record:** Stored in `file-size-exceptions.json` with path, line count, justification, and approval identifier.
-
-Blanket exceptions and silent increases to the general limit are strictly prohibited.
+Any exception requires an offline Ed25519 signature inside `file-size-exceptions.json` (`v2` schema, bounded expiry stage/UTC, non-AI approver) and baseline SHA-256 parity. Excess tiny-wrapper proliferation triggers advisory `FRAGMENTATION_REVIEW_REQUIRED` (`ARCH-001` human sign-off). AI `@generated` markers never bypass limits.

@@ -1,6 +1,19 @@
 {
-  "version": "1.0.0",
-  "policy": "QUALITY-GOVERNANCE-POLICY.md (Section 2.2 - 300 Physical Line Ceiling)",
-  "authority": "Human Project Sponsor Exclusively",
+  "version": "2.0.0",
+  "policy": "QUALITY-GOVERNANCE-POLICY.md (Section 6.1 - 150 Physical Line Ceiling)",
+  "authority": "Human Project Sponsor Exclusively (Offline Ed25519 Signature Required)",
+  "schema_fields": [
+    "file_path",
+    "tier",
+    "approved_max_lines",
+    "baseline_sha256",
+    "architectural_justification",
+    "why_split_degrades_cohesion",
+    "approver_identity",
+    "review_expiry_stage",
+    "review_expiry_utc",
+    "external_ed25519_sig",
+    "key_id"
+  ],
   "exceptions": []
 }

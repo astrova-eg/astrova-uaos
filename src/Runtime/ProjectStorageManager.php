@@ -100,7 +100,7 @@ class ProjectStorageManager
                     'token_ttl_seconds' => 3600,
                 ],
                 'orchestration' => [
-                    'default_agent' => 'A01',
+                    'default_agent' => 'ORCH-001',
                     'context_char_budget' => 45000,
                 ],
             ];

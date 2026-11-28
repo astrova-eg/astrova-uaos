@@ -1,0 +1,28 @@
+# Clean-Room Linux Production-Independence CI Recipe (REM-G-02 Gate 6)
+name: uaos-production-independence-smoke
+on: [push, pull_request]
+jobs:
+  no-dev-linux-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: json, hash, mbstring, sodium, pdo_sqlite, intl, curl
+      - name: Gate 1 - Install --no-dev
+        run: composer install --no-dev --no-interaction --optimize-autoloader
+      - name: Gate 2 - Verify UAOS absent from runtime packages
+        run: |
+          if composer show --no-dev | grep -i "universal-agent-os"; then exit 1; fi
+          php artisan package:discover --ansi
+          if grep -i "UniversalAgentOS" bootstrap/cache/packages.php; then exit 1; fi
+      - name: Gate 3 - Config/Route cache & HTTP kernel boot
+        run: |
+          php artisan config:cache
+          php artisan route:cache
+      - name: Gate 5 - Archive hygiene check
+        run: |
+          for p in .agent-os .agents AGENTS.md CLAUDE.md bin/win32; do
+            if [ -e "$p" ]; then echo "Disallowed artifact: $p"; exit 1; fi
+          done

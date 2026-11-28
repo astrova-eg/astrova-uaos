@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace UniversalAgentOS\Contracts;
 
+use UniversalAgentOS\DTO\ResultRecordingReceipt;
 use UniversalAgentOS\Runtime\ExecutionResult;
 use UniversalAgentOS\Runtime\TaskEnvelope;
 use UniversalAgentOS\Security\Gate4Request;
@@ -55,9 +56,9 @@ interface AdapterInterface
     public function requestGate4Approval(Gate4Request $request): Gate4Response;
 
     /**
-     * Formats and captures execution evidence back into the runtime.
+     * Formats and captures execution evidence back into transactional SQLite + outbox audit.
      */
-    public function recordResult(ExecutionResult $result): bool;
+    public function recordResult(ExecutionResult $result): ResultRecordingReceipt;
 
     /**
      * Handles task cancellation.

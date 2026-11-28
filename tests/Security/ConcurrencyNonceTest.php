@@ -13,26 +13,39 @@ class ConcurrencyNonceTest
 {
     public static function run(): void
     {
-        $resolver = new PathResolver();
-        $store = new PersistentNonceStore($resolver);
+        $tmpDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'uaos_conc_nonce_' . bin2hex(random_bytes(4));
+        mkdir($tmpDir . '/.agent-os/state', 0755, true);
+        file_put_contents($tmpDir . '/composer.json', '{}');
 
-        $nonce = 'concurrent_nonce_' . bin2hex(random_bytes(8));
-        $taskId = 'TASK-CONCURRENT-001';
-        $expiresAt = time() + 3600;
-
-        // Process 1 consumes
-        $success1 = $store->consumeNonce($nonce, $taskId, $expiresAt);
-        Assert::assertTrue($success1, "First consumer successfully acquires valid nonce");
-
-        // Independent Process 2 attempts simultaneous consume
-        $store2 = new PersistentNonceStore($resolver);
-        $rejected = false;
         try {
-            $store2->consumeNonce($nonce, 'TASK-CONCURRENT-002', $expiresAt);
-        } catch (NonceReplayException $e) {
-            $rejected = true;
-        }
+            $resolver = new PathResolver(projectRootDir: $tmpDir, programDataBaseDir: $tmpDir . '/programdata');
+            $store = new PersistentNonceStore($resolver);
+            $nonce = bin2hex(random_bytes(16));
+            $expiresAt = time() + 3600;
 
-        Assert::assertTrue($rejected, "Second concurrent consumer is rejected with NonceReplayException");
+            Assert::assertTrue($store->consumeNonce($nonce, 'TASK-CONC-1', $expiresAt), 'First consumer acquires valid nonce');
+
+            $store2 = new PersistentNonceStore($resolver);
+            $rejected = false;
+            try {
+                $store2->consumeNonce($nonce, 'TASK-CONC-2', $expiresAt);
+            } catch (NonceReplayException) {
+                $rejected = true;
+            }
+            Assert::assertTrue($rejected, 'Second concurrent consumer rejected with NonceReplayException');
+        } finally {
+            self::rmDir($tmpDir);
+        }
+    }
+
+    private static function rmDir(string $dir): void
+    {
+        if (!is_dir($dir)) return;
+        foreach (scandir($dir) ?: [] as $item) {
+            if ($item === '.' || $item === '..') continue;
+            $p = $dir . DIRECTORY_SEPARATOR . $item;
+            is_dir($p) ? self::rmDir($p) : (@chmod($p, 0666) && @unlink($p));
+        }
+        @rmdir($dir);
     }
 }

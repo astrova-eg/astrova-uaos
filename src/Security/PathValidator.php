@@ -6,31 +6,37 @@ namespace UniversalAgentOS\Security;
 
 use UniversalAgentOS\Contracts\PathResolverInterface;
 use UniversalAgentOS\Contracts\PathValidatorInterface;
+use UniversalAgentOS\Contracts\Win32FsGuardInterface;
+use UniversalAgentOS\DTO\PathPolicyClass;
 use UniversalAgentOS\Exceptions\DirectoryEscapeException;
 use UniversalAgentOS\Exceptions\GovernanceViolationException;
 
 /**
- * Strict canonical filesystem boundary confiner across POSIX and Windows.
+ * Strict canonical filesystem boundary confiner enforcing B-05 policy precedence and ancestor link checks.
  */
 class PathValidator implements PathValidatorInterface
 {
-    private PathResolverInterface $pathResolver;
     private string $projectRoot;
 
-    public function __construct(PathResolverInterface $pathResolver)
-    {
-        $this->pathResolver = $pathResolver;
+    public function __construct(
+        private readonly PathResolverInterface $pathResolver,
+        private readonly ?Win32FsGuardInterface $fsGuard = null,
+        private readonly Win32PathSafetyGuard $safetyGuard = new Win32PathSafetyGuard(),
+        private readonly PathPolicyClassifier $classifier = new PathPolicyClassifier()
+    ) {
         $this->projectRoot = $this->normalizePath($pathResolver->getProjectRootDir());
     }
 
     public function validatePath(string $targetPath, bool $mustExist = true): string
     {
-        $this->assertSafePathString($targetPath);
-
+        $this->safetyGuard->assertSafeLexical($targetPath);
         $normalized = $this->normalizePath($targetPath);
         if (!$this->isAbsolutePath($normalized)) {
             $normalized = $this->projectRoot . '/' . ltrim($normalized, '/');
         }
+        $normalized = $this->safetyGuard->resolveLexicalNormalized($normalized);
+        $this->assertConfinedWithinRoot($normalized, $targetPath);
+        $this->assertNoReparseOrSymlinkEscape($normalized, $targetPath);
 
         if (file_exists($normalized)) {
             $real = realpath($normalized);
@@ -41,74 +47,46 @@ class PathValidator implements PathValidatorInterface
             $this->assertConfinedWithinRoot($canonical, $targetPath);
             return $canonical;
         }
-
         if ($mustExist) {
             throw new DirectoryEscapeException("Target path does not exist: {$targetPath}");
         }
 
         $canonicalAncestor = $this->resolveNearestAncestor($normalized);
         $this->assertConfinedWithinRoot($canonicalAncestor, $targetPath);
-
         return $normalized;
     }
 
     public function validateWriteTarget(string $targetPath): string
     {
         $canonical = $this->validatePath($targetPath, false);
-
-        if ($this->isProtectedPath($canonical)) {
-            throw new GovernanceViolationException("Write operation rejected on protected path: {$targetPath}");
+        $tier = $this->classifyPolicyTier($canonical);
+        if ($tier === PathPolicyClass::ABSOLUTE_DENY) {
+            throw new GovernanceViolationException("ABSOLUTE_PATH_DENIED: Write rejected on '{$targetPath}'.");
         }
-
+        if ($tier === PathPolicyClass::GATE4_FILE_SENSITIVE) {
+            throw new GovernanceViolationException("Write operation rejected on protected Gate 4 sensitive path: {$targetPath}");
+        }
         return $canonical;
+    }
+
+    public function classifyPolicyTier(string $path): string
+    {
+        $canonical = $this->validatePath($path, false);
+        $rel = $canonical === $this->projectRoot
+            ? ''
+            : ltrim(substr($canonical, strlen($this->projectRoot)), '/');
+        return $this->classifier->classifyRelative($rel);
     }
 
     public function isProtectedPath(string $canonicalPath): bool
     {
-        $norm = $this->normalizePath($canonicalPath);
-        $protectedPatterns = [
-            '/\.git(\/|$)/i',
-            '/\.env(\..+)?$/i',
-            '/\.agent-os\/governance(\/|$)/i',
-            '/\/vendor\/universal-agent-os\/agent-os\/resources(\/|$)/i',
-        ];
-
-        foreach ($protectedPatterns as $pattern) {
-            if (preg_match($pattern, $norm) === 1) {
-                return true;
-            }
-        }
-
-        return false;
+        $tier = $this->classifyPolicyTier($canonicalPath);
+        return $tier !== PathPolicyClass::WORKSPACE_WRITABLE;
     }
 
     public function normalizePath(string $path): string
     {
-        $cleaned = str_replace('\\', '/', trim($path));
-        // Normalize drive letters to lowercase on Windows: c:/ -> c:/
-        if (preg_match('/^([a-zA-Z]):(\/.*)$/', $cleaned, $matches)) {
-            $cleaned = strtolower($matches[1]) . ':' . $matches[2];
-        }
-        return rtrim($cleaned, '/');
-    }
-
-    private function assertSafePathString(string $path): void
-    {
-        if (str_contains($path, "\0")) {
-            throw new DirectoryEscapeException("Null byte detected in path: {$path}");
-        }
-
-        if (preg_match('/(%00|%2e%2e|::\$DATA)/i', $path) === 1) {
-            throw new DirectoryEscapeException("Encoded traversal or stream alias detected: {$path}");
-        }
-
-        if (str_starts_with($path, '//') || str_starts_with($path, '\\\\')) {
-            throw new DirectoryEscapeException("UNC paths are prohibited: {$path}");
-        }
-
-        if (preg_match('/~[0-9]/', $path) === 1) {
-            throw new DirectoryEscapeException("8.3 shortnames are prohibited: {$path}");
-        }
+        return $this->safetyGuard->normalizePath($path);
     }
 
     private function isAbsolutePath(string $path): bool
@@ -118,14 +96,34 @@ class PathValidator implements PathValidatorInterface
 
     private function assertConfinedWithinRoot(string $canonical, string $original): void
     {
-        $root = $this->projectRoot;
-        $isSame = ($canonical === $root);
-        $isChild = str_starts_with($canonical, $root . '/');
-
-        if (!$isSame && !$isChild) {
+        if ($canonical !== $this->projectRoot && !str_starts_with($canonical, $this->projectRoot . '/')) {
             throw new DirectoryEscapeException(
-                "Path boundary escape detected: '{$original}' resolves to '{$canonical}' outside '{$root}'"
+                "Path boundary escape detected: '{$original}' resolves to '{$canonical}' outside '{$this->projectRoot}'"
             );
+        }
+    }
+
+    private function assertNoReparseOrSymlinkEscape(string $normalized, string $original): void
+    {
+        $rel = ltrim(substr($normalized, strlen($this->projectRoot)), '/');
+        $cursor = $this->projectRoot;
+        foreach (explode('/', $rel) as $seg) {
+            if ($seg === '') {
+                continue;
+            }
+            $cursor .= '/' . $seg;
+            if (!file_exists($cursor) && !is_link($cursor)) {
+                break;
+            }
+            if (is_link($cursor)) {
+                throw new DirectoryEscapeException("Symlink/junction segment prohibited in path: {$original}");
+            }
+            if ($this->fsGuard !== null) {
+                $id = $this->fsGuard->inspectTarget($cursor);
+                if ($id->isReparsePoint) {
+                    throw new DirectoryEscapeException("REPARSE_POINT_DENIED: Win32 reparse point in path: {$original}");
+                }
+            }
         }
     }
 
@@ -145,7 +143,6 @@ class PathValidator implements PathValidatorInterface
             }
             $current = $parent;
         }
-
         return $this->projectRoot;
     }
 }

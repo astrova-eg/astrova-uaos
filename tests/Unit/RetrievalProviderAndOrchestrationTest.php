@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace UniversalAgentOS\Tests\Unit;
 
 use UniversalAgentOS\Contracts\McpClientInterface;
+use UniversalAgentOS\Contracts\Retrieval\HttpTransferExecutorInterface;
+use UniversalAgentOS\DTO\HttpTransferRequest;
+use UniversalAgentOS\DTO\HttpTransferResponse;
 use UniversalAgentOS\Exceptions\RetrievalSecurityException;
 use UniversalAgentOS\Research\Models\SourceDefinition;
 use UniversalAgentOS\Research\Retrieval\HttpRetrievalProvider;
@@ -27,6 +30,19 @@ class RetrievalProviderAndOrchestrationTest
         self::testRetrievalManagerGovernance();
     }
 
+    private static function makeMockClient(int $status, array $headers, string $body): SecureHttpClient
+    {
+        $exec = new class($status, $headers, $body) implements HttpTransferExecutorInterface {
+            /** @param array<string, string> $h */
+            public function __construct(private int $s, private array $h, private string $b) {}
+            public function execute(HttpTransferRequest $request, ?callable $shouldAbort = null): HttpTransferResponse
+            {
+                return new HttpTransferResponse($this->s, $this->h, $this->b);
+            }
+        };
+        return new SecureHttpClient(allowPrivate: true, transferExecutor: $exec);
+    }
+
     private static function testHttpRetrievalProvider(): void
     {
         $fixture = RdeiSchemaFixtures::getValidSourceDef();
@@ -34,15 +50,7 @@ class RetrievalProviderAndOrchestrationTest
         $fixture['access_mechanisms'][0]['auth_requirement'] = ['requires_auth' => false, 'auth_type' => 'none'];
         $source = SourceDefinition::fromArray($fixture);
 
-        SecureHttpClient::setMockHandlerForTesting(static function ($method, $url, $headers) {
-            return [
-                'status_code' => 200,
-                'headers' => ['content-type' => 'text/html'],
-                'body' => '<html><body><h1>Documentation</h1><p>Content</p></body></html>',
-            ];
-        });
-
-        $provider = new HttpRetrievalProvider(new SecureHttpClient(allowPrivate: true));
+        $provider = new HttpRetrievalProvider(self::makeMockClient(200, ['content-type' => 'text/html'], '<html><body><h1>Documentation</h1><p>Content</p></body></html>'));
         Assert::assertEquals('http_direct', $provider->getName(), "Provider name is http_direct");
         Assert::assertTrue($provider->supports($source), "Supports valid HTTP source");
 
@@ -51,30 +59,22 @@ class RetrievalProviderAndOrchestrationTest
         Assert::assertTrue(str_contains($res['content'], '<h1>Documentation</h1>'), "Returned HTML content");
         Assert::assertEquals(hash('sha256', $res['content']), $res['hash'], "Computed correct SHA-256 hash");
 
-        // Auth requirement with missing env var fails closed
         $authFixture = $fixture;
         $authFixture['auth_profile']['requires_auth'] = true;
         $authFixture['auth_profile']['auth_type'] = 'bearer_token';
         $authFixture['auth_profile']['env_var_key'] = 'NONEXISTENT_TEST_TOKEN_XYZ';
-        $authFixture['access_mechanisms'][0]['auth_requirement'] = [
-            'requires_auth' => true,
-            'auth_type' => 'bearer_token',
-            'env_var_key' => 'NONEXISTENT_TEST_TOKEN_XYZ',
-        ];
+        $authFixture['access_mechanisms'][0]['auth_requirement'] = ['requires_auth' => true, 'auth_type' => 'bearer_token', 'env_var_key' => 'NONEXISTENT_TEST_TOKEN_XYZ'];
         $authSource = SourceDefinition::fromArray($authFixture);
 
-        putenv('NONEXISTENT_TEST_TOKEN_XYZ'); // ensure unset
+        putenv('NONEXISTENT_TEST_TOKEN_XYZ');
         Assert::assertThrows(RetrievalSecurityException::class, static function () use ($provider, $authSource) {
             $provider->retrieve('https://example.com/docs', $authSource);
         }, "Missing required environment credential fails closed");
 
-        // Test with present credential
         putenv('NONEXISTENT_TEST_TOKEN_XYZ=secret_token_123');
         $authRes = $provider->retrieve('https://example.com/docs', $authSource);
         Assert::assertEquals(200, $authRes['status_code'], "Retrieval succeeded with token");
-        putenv('NONEXISTENT_TEST_TOKEN_XYZ'); // clean up
-
-        SecureHttpClient::setMockHandlerForTesting(null);
+        putenv('NONEXISTENT_TEST_TOKEN_XYZ');
     }
 
     private static function testRestApiRetrievalProvider(): void
@@ -86,15 +86,7 @@ class RetrievalProviderAndOrchestrationTest
         $fixture['access_mechanisms'][0]['endpoint_url'] = 'https://packagist.org/packages.json';
         $source = SourceDefinition::fromArray($fixture);
 
-        SecureHttpClient::setMockHandlerForTesting(static function ($method, $url) {
-            return [
-                'status_code' => 200,
-                'headers' => ['content-type' => 'application/json'],
-                'body' => '{"packages": {"vendor/package": {"dev-main": {}}}}',
-            ];
-        });
-
-        $provider = new RestApiRetrievalProvider(new SecureHttpClient(allowPrivate: true));
+        $provider = new RestApiRetrievalProvider(self::makeMockClient(200, ['content-type' => 'application/json'], '{"packages": {"vendor/package": {"dev-main": {}}}}'));
         Assert::assertEquals('rest_api', $provider->getName(), "Provider name is rest_api");
         Assert::assertTrue($provider->supports($source), "Supports rest_api source");
 
@@ -102,20 +94,10 @@ class RetrievalProviderAndOrchestrationTest
         Assert::assertEquals(200, $res['status_code'], "Status 200");
         Assert::assertEquals('application/json', $res['mime_type'], "JSON mime type");
 
-        // Malformed JSON response fails closed
-        SecureHttpClient::setMockHandlerForTesting(static function ($method, $url) {
-            return [
-                'status_code' => 200,
-                'headers' => ['content-type' => 'application/json'],
-                'body' => 'Invalid Non-JSON response',
-            ];
-        });
-
-        Assert::assertThrows(RetrievalSecurityException::class, static function () use ($provider, $source) {
-            $provider->retrieve('https://packagist.org/packages.json', $source);
+        $badProvider = new RestApiRetrievalProvider(self::makeMockClient(200, ['content-type' => 'application/json'], 'Invalid Non-JSON response'));
+        Assert::assertThrows(RetrievalSecurityException::class, static function () use ($badProvider, $source) {
+            $badProvider->retrieve('https://packagist.org/packages.json', $source);
         }, "Malformed REST API JSON response throws RetrievalSecurityException");
-
-        SecureHttpClient::setMockHandlerForTesting(null);
     }
 
     private static function testMcpRetrievalProvider(): void
@@ -157,15 +139,7 @@ class RetrievalProviderAndOrchestrationTest
         $fixture['verification_profile']['endpoint_verified'] = true;
         $source = SourceDefinition::fromArray($fixture);
 
-        SecureHttpClient::setMockHandlerForTesting(static function () {
-            return [
-                'status_code' => 200,
-                'headers' => ['content-type' => 'text/plain'],
-                'body' => 'Trusted technical knowledge base.',
-            ];
-        });
-
-        $httpProvider = new HttpRetrievalProvider(new SecureHttpClient(allowPrivate: true));
+        $httpProvider = new HttpRetrievalProvider(self::makeMockClient(200, ['content-type' => 'text/plain'], 'Trusted technical knowledge base.'));
         $manager = new RetrievalManager([$httpProvider]);
 
         // 1. Eligible source succeeds
@@ -196,7 +170,5 @@ class RetrievalProviderAndOrchestrationTest
         Assert::assertThrows(RetrievalSecurityException::class, static function () use ($manager, $expSecSource) {
             $manager->retrieve('https://example.com/docs', $expSecSource);
         }, "Expired security source blocked by retrieval eligibility governance");
-
-        SecureHttpClient::setMockHandlerForTesting(null);
     }
 }

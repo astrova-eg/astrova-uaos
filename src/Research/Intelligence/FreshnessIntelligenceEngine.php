@@ -11,146 +11,67 @@ use UniversalAgentOS\Research\Models\TimestampValidator;
 use UniversalAgentOS\Research\Models\TrustPolicyConfiguration;
 
 /**
- * Deterministic engine for evaluating evidence freshness and cache boundaries.
+ * Deterministic freshness evaluator using explicit reference_time_utc, 1e-4 fixed-point bands, and binary64 exp() (REM-D-01).
  */
 class FreshnessIntelligenceEngine implements FreshnessEvaluatorInterface
 {
-    private TrustPolicyConfiguration $policy;
-
-    public function __construct(?TrustPolicyConfiguration $policy = null)
+    public function __construct(private readonly TrustPolicyConfiguration $policy = new TrustPolicyConfiguration())
     {
-        $this->policy = $policy ?? TrustPolicyConfiguration::createDefault();
     }
 
-    public function evaluateFreshness(
-        ?string $timestamp,
-        ?SourceDefinition $source = null,
-        array $context = []
-    ): FreshnessEvaluationResult {
-        $now = isset($context['reference_time']) && is_int($context['reference_time'])
-            ? $context['reference_time']
-            : time();
+    public function evaluateFreshness(?string $timestamp, ?SourceDefinition $source = null, array $context = []): FreshnessEvaluationResult
+    {
+        $now = isset($context['reference_time']) && is_int($context['reference_time']) ? $context['reference_time'] : time();
+        $evalAt = gmdate('Y-m-d\TH:i:s\Z', $now);
+        $ttl = $this->resolveEffectiveTtlHours($source, $context);
 
-        $evaluatedAt = gmdate('Y-m-d\TH:i:s\Z', $now);
-        $effectiveTtl = $this->resolveEffectiveTtlHours($source, $context);
-
-        // Case 1: Missing or empty timestamp
         if ($timestamp === null || trim($timestamp) === '') {
-            return new FreshnessEvaluationResult(
-                freshnessScore: 0.0,
-                state: FreshnessEvaluationResult::STATE_UNVERIFIED,
-                effectiveTtlHours: $effectiveTtl,
-                ageHours: 0.0,
-                evaluatedAt: $evaluatedAt,
-                evidenceTimestamp: null,
-                expiresAt: null,
-                reasons: ['No verification timestamp provided (unverified evidence).']
-            );
+            return new FreshnessEvaluationResult(0.0, FreshnessEvaluationResult::STATE_UNVERIFIED, $ttl, 0.0, $evalAt, null, null, ['UNVERIFIED_TIMESTAMP: Missing timestamp scores 0.00.']);
+        }
+        if (!TimestampValidator::isValid($timestamp) || ($epoch = strtotime($timestamp)) === false) {
+            return new FreshnessEvaluationResult(0.0, FreshnessEvaluationResult::STATE_INVALID, $ttl, 0.0, $evalAt, $timestamp, null, ["UNVERIFIED_TIMESTAMP: Malformed timestamp '{$timestamp}' scores 0.00."]);
+        }
+        if ($epoch > $now + 300) {
+            return new FreshnessEvaluationResult(0.0, FreshnessEvaluationResult::STATE_INVALID, $ttl, 0.0, $evalAt, $timestamp, null, ["UNVERIFIED_TIMESTAMP: Future timestamp '{$timestamp}' (> ref + 300s) scores 0.00."]);
         }
 
-        // Case 2: Malformed or calendar-invalid ISO-8601 timestamp
-        if (!TimestampValidator::isValid($timestamp)) {
-            return new FreshnessEvaluationResult(
-                freshnessScore: 0.0,
-                state: FreshnessEvaluationResult::STATE_INVALID,
-                effectiveTtlHours: $effectiveTtl,
-                ageHours: 0.0,
-                evaluatedAt: $evaluatedAt,
-                evidenceTimestamp: $timestamp,
-                expiresAt: null,
-                reasons: ["Timestamp '{$timestamp}' is not a valid ISO-8601 calendar date/time."]
-            );
-        }
-
-        $timeEpoch = strtotime($timestamp);
-        if ($timeEpoch === false) {
-            return new FreshnessEvaluationResult(
-                freshnessScore: 0.0,
-                state: FreshnessEvaluationResult::STATE_INVALID,
-                effectiveTtlHours: $effectiveTtl,
-                ageHours: 0.0,
-                evaluatedAt: $evaluatedAt,
-                evidenceTimestamp: $timestamp,
-                expiresAt: null,
-                reasons: ["Timestamp '{$timestamp}' failed UNIX epoch conversion."]
-            );
-        }
-
-        // Case 3: Future timestamp (beyond 5 min clock skew)
-        if ($timeEpoch > $now + 300) {
-            return new FreshnessEvaluationResult(
-                freshnessScore: 0.0,
-                state: FreshnessEvaluationResult::STATE_INVALID,
-                effectiveTtlHours: $effectiveTtl,
-                ageHours: 0.0,
-                evaluatedAt: $evaluatedAt,
-                evidenceTimestamp: $timestamp,
-                expiresAt: null,
-                reasons: ["Timestamp '{$timestamp}' is in the future relative to evaluation time."]
-            );
-        }
-
-        $ageSeconds = max(0, $now - $timeEpoch);
-        $ageHours = round($ageSeconds / 3600.0, 2);
-        $expiresEpoch = $timeEpoch + ($effectiveTtl * 3600);
-        $expiresAt = gmdate('Y-m-d\TH:i:s\Z', $expiresEpoch);
-
-        // Calculate score and state based on age vs effective TTL
-        $ratio = $effectiveTtl > 0 ? ($ageHours / (float)$effectiveTtl) : 999.0;
+        $ageSeconds = max(0, $now - $epoch);
+        $ageHours = round($ageSeconds / 3600.0, 4);
+        $expiresAt = gmdate('Y-m-d\TH:i:s\Z', $epoch + ($ttl * 3600));
+        $ratio = $ttl > 0 ? ($ageSeconds / ($ttl * 3600.0)) : 999.0;
 
         if ($ratio <= 0.75) {
-            $state = FreshnessEvaluationResult::STATE_CURRENT;
-            $score = 1.00;
-            $reasons = ["Evidence is current (age: {$ageHours}h, effective TTL: {$effectiveTtl}h)."];
+            [$state, $scaled] = [FreshnessEvaluationResult::STATE_CURRENT, 10000];
+            $reason = "CURRENT ({$ageHours}h / TTL {$ttl}h)";
         } elseif ($ratio <= 1.0) {
             $state = FreshnessEvaluationResult::STATE_AGING;
-            $decayFraction = ($ratio - 0.75) / 0.25;
-            $score = round(1.00 - (0.15 * $decayFraction), 4);
-            $reasons = ["Evidence is aging towards TTL boundary (age: {$ageHours}h, effective TTL: {$effectiveTtl}h)."];
+            $scaled = 10000 - (int)round(1500.0 * (($ratio - 0.75) / 0.25), 0, PHP_ROUND_HALF_UP);
+            $reason = "AGING ({$ageHours}h / TTL {$ttl}h)";
         } elseif ($ratio <= 2.0) {
             $state = FreshnessEvaluationResult::STATE_STALE;
-            $decayFraction = ($ratio - 1.0) / 1.0;
-            $score = round(0.85 - (0.35 * $decayFraction), 4);
-            $reasons = ["Evidence is stale and past nominal TTL (age: {$ageHours}h exceeds TTL {$effectiveTtl}h)."];
+            $scaled = 8500 - (int)round(3500.0 * ($ratio - 1.0), 0, PHP_ROUND_HALF_UP);
+            $reason = "STALE ({$ageHours}h exceeds TTL {$ttl}h)";
         } else {
+            // Documented IEEE-754 binary64 exp() curve bounded >= 0.05 (500 scaled), cleanly distinguished from 0.00 unverified
             $state = FreshnessEvaluationResult::STATE_EXPIRED;
-            $multiplier = exp(-0.5 * ($ratio - 2.0));
-            $score = max(0.05, round(0.50 * $multiplier, 4));
-            $reasons = ["Evidence has expired (age: {$ageHours}h exceeds double TTL {$effectiveTtl}h)."];
+            $scaled = max(500, (int)round(5000.0 * exp(-0.5 * ($ratio - 2.0)), 0, PHP_ROUND_HALF_UP));
+            $reason = "EXPIRED ({$ageHours}h exceeds 2x TTL {$ttl}h)";
         }
 
-        return new FreshnessEvaluationResult(
-            freshnessScore: $score,
-            state: $state,
-            effectiveTtlHours: $effectiveTtl,
-            ageHours: $ageHours,
-            evaluatedAt: $evaluatedAt,
-            evidenceTimestamp: $timestamp,
-            expiresAt: $expiresAt,
-            reasons: $reasons
-        );
+        return new FreshnessEvaluationResult($scaled / 10000.0, $state, $ttl, round($ageHours, 2), $evalAt, $timestamp, $expiresAt, [$reason]);
     }
 
     public function resolveEffectiveTtlHours(?SourceDefinition $source = null, array $context = []): int
     {
-        // 1. Task/Context override has highest priority
         if (isset($context['ttl_override']) && is_int($context['ttl_override'])) {
             return max(0, $context['ttl_override']);
         }
-
-        $domain = $context['domain'] ?? ($source?->domains[0] ?? 'A');
-        $domainTtl = $this->policy->getDomainTtl((string)$domain, 168);
-
-        // 2. Source-level freshness policy override (cannot exceed domain ceiling for critical security domains C/B)
+        $domain = (string)($context['domain'] ?? ($source?->domains[0] ?? 'A'));
+        $domainTtl = $this->policy->getDomainTtl($domain, 168);
         if ($source !== null && isset($source->freshnessPolicy['max_cache_ttl_hours']) && is_int($source->freshnessPolicy['max_cache_ttl_hours'])) {
-            $sourceTtl = max(1, $source->freshnessPolicy['max_cache_ttl_hours']);
-            if (in_array(strtoupper((string)$domain), ['B', 'C'], true)) {
-                return min($domainTtl, $sourceTtl);
-            }
-            return $sourceTtl;
+            $srcTtl = max(1, $source->freshnessPolicy['max_cache_ttl_hours']);
+            return in_array(strtoupper($domain), ['B', 'C'], true) ? min($domainTtl, $srcTtl) : $srcTtl;
         }
-
-        // 3. Domain-specific default TTL
         return $domainTtl;
     }
 }

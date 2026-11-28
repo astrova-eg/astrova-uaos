@@ -5,47 +5,39 @@ declare(strict_types=1);
 namespace UniversalAgentOS\Contracts;
 
 /**
- * Execution boundary enforcing Constitutional Invariants, dangerous shell blocking, and I/O safety.
+ * Execution boundary enforcing Constitutional Invariants, Authority, PreWrite, Gate 4, and S1-S4 TOCTOU safety.
  */
 interface ToolGatewayInterface
 {
-    /**
-     * Executes a file read operation with path confinement.
-     */
-    public function readFile(string $path, int $offset = 0, ?int $limit = null): string;
+    public function readFile(string $path, int $offset = 0, ?int $limit = null, string $agentId = '', string $runId = 'TOOL-READ'): string;
 
-    /**
-     * Executes a file write operation subject to Gate 4 clearance and PathValidator.
-     *
-     * @param string $path File path relative or absolute
-     * @param string $content Content to write
-     * @param string|null $gate4Token Cryptographic authorization token for Stage 10+
-     * @param string|null $taskId Associated task ID
-     * @return array<string, mixed> Outcome with byte length, sha256, and status
-     */
+    /** @return array<string, mixed> */
     public function writeFile(
         string $path,
         string $content,
         ?string $gate4Token = null,
-        ?string $taskId = null
+        ?string $taskId = null,
+        string $agentId = '',
+        string $runId = 'TOOL-WRITE'
     ): array;
 
+    /** @return array<string, mixed> */
+    public function deleteFile(string $path, ?string $gate4Token = null, string $agentId = '', string $runId = 'TOOL-DELETE'): array;
+
+    /** @return array<string, mixed> */
+    public function moveFile(string $srcPath, string $dstPath, ?string $gate4Token = null, string $agentId = '', string $runId = 'TOOL-MOVE'): array;
+
     /**
-     * Executes a shell command subject to Invariant 5 dangerous pattern blocking.
-     *
-     * @param string $command Shell command string
-     * @param string|null $workingDirectory Working directory (default project root)
-     * @param string|null $gate4Token Cryptographic authorization token
-     * @return array<string, mixed> Array containing exit_code, stdout, stderr, execution_time
+     * @param string|array<int, string> $command
+     * @return array<string, mixed>
      */
     public function executeShell(
-        string $command,
+        string|array $command,
         ?string $workingDirectory = null,
-        ?string $gate4Token = null
+        ?string $gate4Token = null,
+        string $agentId = '',
+        string $runId = 'TOOL-EXEC'
     ): array;
 
-    /**
-     * Checks whether a command string violates Invariant 5 dangerous command patterns.
-     */
     public function isDangerousCommand(string $command): bool;
 }

@@ -28,7 +28,7 @@ class ResearchOrchestratorTest
         try {
             $resolver = new PathResolver($tmpDir);
             $repo = new ResearchDossierRepository(storageDir: $tmpDir . DIRECTORY_SEPARATOR . 'research', enableKnowledgeStore: false);
-            $evidence = new EvidenceCollector($resolver);
+            $evidence = new EvidenceCollector($resolver, new \UniversalAgentOS\Audit\JsonlAuditLogWriter($resolver));
             $verifier = new Gate0ClearanceVerifier($repo, $resolver, $evidence);
 
             $orchestrator = new ResearchOrchestrator(
@@ -103,15 +103,27 @@ class ResearchOrchestratorTest
         Gate0ClearanceVerifier $verifier,
         EvidenceCollector $evidence
     ): void {
+        $verifiedAt = gmdate('Y-m-d\TH:i:s\Z', time() - 3600);
         $sourceDef = new SourceDefinition(
-            sourceId: 'SRC-MOCK-DOCS',
+            sourceId: 'src-mock-docs',
             officialName: 'Mock Framework Docs',
             description: 'Mock documentation source',
-            owner: ['entity_name' => 'Mock Org', 'entity_type' => 'Standard Body'],
+            owner: ['entity_name' => 'Mock Org', 'institution_name' => 'Mock Org', 'entity_type' => 'Standard Body'],
             canonicalUrl: 'https://docs.example.com',
             domains: ['A'],
             subdomains: ['A.01'],
-            authorityTier: 1
+            authorityTier: 1,
+            accessMechanisms: [[
+                'mechanism_type' => 'http',
+                'endpoint_url' => 'https://docs.example.com',
+                'is_active' => true,
+                'verification_status' => 'fully_tested',
+                'evidence_reference' => 'Mock Org Documentation Spec v1.0',
+                'verified_at' => $verifiedAt,
+            ]],
+            lastVerifiedAt: $verifiedAt,
+            classificationEvidence: 'Official Mock Org documentation repository verified for Domain A.',
+            verificationProfile: ['endpoint_verified' => true, 'connectivity_tested' => true]
         );
 
         $mockProvider = new class implements RetrievalProviderInterface {
@@ -153,6 +165,27 @@ class ResearchOrchestratorTest
         Assert::assertCount(1, $dossier->sourcesConsulted, 'Source definition recorded in sourcesConsulted');
         Assert::assertTrue(count($dossier->claims) >= 1, 'Claims extracted from retrieved markdown');
         Assert::assertEquals(ResearchDossier::GATE_STATUS_PASSED, $dossier->gate0Status, 'Cleared dossier receives GATE_STATUS_PASSED');
+
+        // Unverified source must NOT bypass upstream SourceEligibilityEvaluator
+        $unverifiedSource = new SourceDefinition(
+            sourceId: 'src-unverified',
+            officialName: 'Unverified Docs',
+            description: 'Missing eligibility evidence',
+            owner: ['entity_name' => 'Unknown', 'entity_type' => 'blog'],
+            canonicalUrl: 'https://unverified.example.com',
+            domains: ['A'],
+            subdomains: ['A.01'],
+            authorityTier: 4
+        );
+        $blockedDossier = $orchestrator->conductResearch(new ResearchRequest(
+            taskId: 'TASK-RETRIEVAL-UNVERIFIED',
+            taskPrompt: 'Investigate value object immutability',
+            depth: DepthProfile::l1(),
+            stage: 1,
+            metadata: ['sources' => [$unverifiedSource]]
+        ));
+        Assert::assertEquals(ResearchDossier::GATE_STATUS_BLOCKED, $blockedDossier->gate0Status, 'Unverified source is rejected by eligibility evaluator and blocks Gate 0');
+        Assert::assertCount(0, $blockedDossier->claims, 'Ineligible source produces zero claims');
     }
 
     private static function testGetValidDossierAndIntegrity(ResearchOrchestrator $orchestrator, ResearchDossierRepository $repo): void

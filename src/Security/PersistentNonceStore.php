@@ -8,210 +8,140 @@ use PDO;
 use PDOException;
 use UniversalAgentOS\Contracts\NonceStoreInterface;
 use UniversalAgentOS\Contracts\PathResolverInterface;
+use UniversalAgentOS\Contracts\Win32FsGuardInterface;
 use UniversalAgentOS\Exceptions\NonceReplayException;
+use UniversalAgentOS\Exceptions\NonceStoreUnavailableException;
+use UniversalAgentOS\Persistence\SqliteWalConnectionFactory;
+use UniversalAgentOS\Security\Win32\Win32FsGuard;
 
 /**
- * Durable atomic nonce persistence store backed by SQLite WAL mode and file-locked fallback.
+ * Authoritative SQLite WAL nonce ledger backed by .agent-os/state/uaos.sqlite (zero JSON downgrade).
  */
 class PersistentNonceStore implements NonceStoreInterface
 {
-    private PathResolverInterface $pathResolver;
-    private ?PDO $pdo = null;
-    private string $sqlitePath;
-    private string $jsonPath;
+    private PDO $pdo;
+    private SqliteWalConnectionFactory $connectionFactory;
 
-    public function __construct(PathResolverInterface $pathResolver)
-    {
-        $this->pathResolver = $pathResolver;
-        $stateDir = $this->pathResolver->getProjectStateDir();
-        if (!is_dir($stateDir)) {
-            mkdir($stateDir, 0755, true);
-        }
-        $this->sqlitePath = $stateDir . DIRECTORY_SEPARATOR . 'nonces.sqlite';
-        $this->jsonPath = $stateDir . DIRECTORY_SEPARATOR . 'nonces.json';
-        $this->initializeBackend();
+    public function __construct(
+        private readonly PathResolverInterface $pathResolver,
+        ?Win32FsGuardInterface $fsGuard = null,
+        ?SqliteWalConnectionFactory $connectionFactory = null,
+        ?callable $legacyCrashHook = null
+    ) {
+        $this->connectionFactory = $connectionFactory ?? new SqliteWalConnectionFactory($pathResolver);
+        $this->pdo = $this->connectionFactory->openV1Connection();
+        $guard = $fsGuard ?? new Win32FsGuard();
+        $this->runLegacyMigrationUnderLock($guard, $legacyCrashHook);
     }
 
     public function consumeNonce(string $nonce, string $taskId, int $expiresAt): bool
     {
+        $this->armPendingCommit($nonce, $taskId, '', '', '', 'GATE4_CONSUME', $expiresAt);
+        $this->finalizeCommit($nonce, 'COMMITTED');
+        return true;
+    }
+
+    public function armPendingCommit(
+        string $nonce, string $taskId, string $runId, string $intentId, string $keyId, string $operation, int $expiresAt
+    ): void {
         $now = time();
-        if ($now > $expiresAt) {
-            throw new NonceReplayException("Nonce '{$nonce}' has expired at timestamp {$expiresAt}");
+        if ($now > $expiresAt) { throw new NonceReplayException("Nonce '{$nonce}' has expired at timestamp {$expiresAt}."); }
+        $txStarted = false;
+        try {
+            $this->pdo->exec('BEGIN IMMEDIATE;');
+            $txStarted = true;
+            $stmt = $this->pdo->prepare('INSERT INTO consumed_nonces (nonce, task_id, run_id, intent_id, key_id, operation, commit_status, consumed_at, expires_at) VALUES (:nonce, :task_id, :run_id, :intent_id, :key_id, :op, "ARMED_PENDING_COMMIT", :now, :expires_at)');
+            $stmt->execute([':nonce' => $nonce, ':task_id' => $taskId, ':run_id' => $runId, ':intent_id' => $intentId, ':key_id' => $keyId, ':op' => $operation, ':now' => $now, ':expires_at' => $expiresAt]);
+            $this->pdo->exec('COMMIT;');
+        } catch (PDOException $e) {
+            if ($txStarted || $this->pdo->inTransaction()) {
+                try { $this->pdo->exec('ROLLBACK;'); } catch (PDOException) {}
+            }
+            if (str_contains($e->getMessage(), 'UNIQUE constraint failed') || str_contains($e->getMessage(), '19')) {
+                throw new NonceReplayException("Replay attack detected: Nonce '{$nonce}' has already been consumed.");
+            }
+            throw new NonceStoreUnavailableException('Atomic nonce arming failed: ' . $e->getMessage(), 'NONCE_STORE_UNAVAILABLE', 0, $e);
         }
+    }
 
-        if ($this->pdo !== null) {
-            return $this->consumeWithSqlite($nonce, $taskId, $now, $expiresAt);
-        }
-
-        return $this->consumeWithFileLock($nonce, $taskId, $now, $expiresAt);
+    public function finalizeCommit(string $nonce, string $commitStatus = 'COMMITTED'): void
+    {
+        $stmt = $this->pdo->prepare('UPDATE consumed_nonces SET commit_status = :status WHERE nonce = :nonce');
+        $stmt->execute([':status' => $commitStatus, ':nonce' => $nonce]);
     }
 
     public function isConsumed(string $nonce): bool
     {
-        if ($this->pdo !== null) {
-            $stmt = $this->pdo->prepare('SELECT 1 FROM consumed_nonces WHERE nonce = :nonce');
-            $stmt->execute([':nonce' => $nonce]);
-            return $stmt->fetchColumn() !== false;
-        }
+        $stmt = $this->pdo->prepare('SELECT 1 FROM consumed_nonces WHERE nonce = :nonce');
+        $stmt->execute([':nonce' => $nonce]);
+        return $stmt->fetchColumn() !== false;
+    }
 
-        return $this->isConsumedInFile($nonce);
+    public function getNonceRecord(string $nonce): ?array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM consumed_nonces WHERE nonce = :nonce');
+        $stmt->execute([':nonce' => $nonce]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return is_array($row) ? $row : null;
+    }
+
+    public function getSchemaMeta(string $key): ?string
+    {
+        $stmt = $this->pdo->prepare('SELECT value FROM uaos_schema_meta WHERE key = :k');
+        $stmt->execute([':k' => $key]);
+        $val = $stmt->fetchColumn();
+        return is_string($val) ? $val : null;
     }
 
     public function pruneExpired(int $now): int
     {
-        if ($this->pdo !== null) {
-            $stmt = $this->pdo->prepare('DELETE FROM consumed_nonces WHERE expires_at < :now');
-            $stmt->execute([':now' => $now]);
-            return $stmt->rowCount();
-        }
-
-        return $this->pruneExpiredInFile($now);
+        $stmt = $this->pdo->prepare('DELETE FROM consumed_nonces WHERE expires_at < :now AND commit_status = "COMMITTED"');
+        $stmt->execute([':now' => $now]);
+        return $stmt->rowCount();
     }
 
     public function getDiagnostics(): array
     {
         return [
-            'backend' => $this->pdo !== null ? 'sqlite_wal' : 'json_flock',
-            'sqlite_path' => $this->sqlitePath,
-            'json_path' => $this->jsonPath,
-            'sqlite_available' => class_exists(PDO::class) && in_array('sqlite', PDO::getAvailableDrivers(), true),
+            'backend' => 'sqlite_wal',
+            'sqlite_path' => $this->connectionFactory->getDatabasePath(),
+            'legacy_data_migration_state' => $this->getSchemaMeta('legacy_data_migration_state'),
+            'legacy_archival_state' => $this->getSchemaMeta('legacy_archival_state'),
+            'schema_version' => $this->getSchemaMeta('schema_version'),
         ];
     }
 
-    private function initializeBackend(): void
+    public function getConnection(): PDO
     {
-        if (class_exists(PDO::class) && in_array('sqlite', PDO::getAvailableDrivers(), true)) {
-            try {
-                $this->pdo = new PDO('sqlite:' . $this->sqlitePath);
-                $this->pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-                $this->pdo->exec('PRAGMA journal_mode = WAL;');
-                $this->pdo->exec('PRAGMA busy_timeout = 5000;');
-                $this->pdo->exec(
-                    'CREATE TABLE IF NOT EXISTS consumed_nonces ('
-                    . 'nonce TEXT PRIMARY KEY, '
-                    . 'task_id TEXT NOT NULL, '
-                    . 'consumed_at INTEGER NOT NULL, '
-                    . 'expires_at INTEGER NOT NULL'
-                    . ');'
-                );
-                return;
-            } catch (PDOException) {
-                $this->pdo = null;
-            }
-        }
-
-        if (!file_exists($this->jsonPath)) {
-            file_put_contents($this->jsonPath, json_encode([]));
-        }
+        return $this->pdo;
     }
 
-    private function consumeWithSqlite(string $nonce, string $taskId, int $now, int $expiresAt): bool
+    private function runLegacyMigrationUnderLock(Win32FsGuardInterface $guard, ?callable $crashHook): void
     {
-        try {
-            $this->pdo->exec('BEGIN IMMEDIATE;');
-            $stmt = $this->pdo->prepare(
-                'INSERT INTO consumed_nonces (nonce, task_id, consumed_at, expires_at) '
-                . 'VALUES (:nonce, :task_id, :now, :expires_at)'
-            );
-            $stmt->execute([
-                ':nonce' => $nonce,
-                ':task_id' => $taskId,
-                ':now' => $now,
-                ':expires_at' => $expiresAt,
-            ]);
-            $this->pdo->exec('COMMIT;');
-            return true;
-        } catch (PDOException $e) {
-            if ($this->pdo->inTransaction()) {
-                $this->pdo->exec('ROLLBACK;');
-            }
-            if (str_contains($e->getMessage(), 'UNIQUE constraint failed') || str_contains($e->getMessage(), '19')) {
-                throw new NonceReplayException("Replay attack detected: Nonce '{$nonce}' has already been consumed.");
-            }
-            throw new NonceReplayException("Nonce consumption failed: " . $e->getMessage(), 0, $e);
+        $legacyPath = $this->pathResolver->getProjectStateDir() . DIRECTORY_SEPARATOR . 'nonces.sqlite';
+        $dataState = $this->getSchemaMeta('legacy_data_migration_state');
+        $archState = $this->getSchemaMeta('legacy_archival_state');
+        if ($dataState === 'DATA_COMMITTED' && $archState === 'ARCHIVED_VERIFIED' && !is_file($legacyPath)) {
+            return;
         }
-    }
-
-    private function consumeWithFileLock(string $nonce, string $taskId, int $now, int $expiresAt): bool
-    {
-        $handle = fopen($this->jsonPath, 'c+');
-        if ($handle === false) {
-            throw new NonceReplayException("Cannot open nonce journal file: {$this->jsonPath}");
+        if ($dataState === 'NOT_NEEDED' && !is_file($legacyPath)) {
+            return;
         }
 
+        $locksDir = $this->pathResolver->getProjectLocksDir();
+        if (!is_dir($locksDir)) {
+            mkdir($locksDir, 0755, true);
+        }
+        $lockHandle = fopen($locksDir . DIRECTORY_SEPARATOR . 'legacy-nonces-migration.lock', 'c+');
+        if ($lockHandle === false || !flock($lockHandle, LOCK_EX)) {
+            throw new NonceStoreUnavailableException('Failed acquiring legacy-nonces-migration.lock.');
+        }
         try {
-            if (!flock($handle, LOCK_EX)) {
-                throw new NonceReplayException("Failed acquiring exclusive file lock on nonce journal.");
-            }
-
-            $size = filesize($this->jsonPath);
-            $content = $size > 0 ? (string)fread($handle, $size) : '[]';
-            $records = json_decode($content, true);
-            if (!is_array($records)) {
-                $records = [];
-            }
-
-            if (isset($records[$nonce])) {
-                throw new NonceReplayException("Replay attack detected: Nonce '{$nonce}' has already been consumed.");
-            }
-
-            $records[$nonce] = [
-                'task_id' => $taskId,
-                'consumed_at' => $now,
-                'expires_at' => $expiresAt,
-            ];
-
-            ftruncate($handle, 0);
-            rewind($handle);
-            fwrite($handle, (string)json_encode($records, JSON_PRETTY_PRINT));
-            fflush($handle);
-            return true;
+            (new LegacyNonceMigrationOrchestrator($this->pathResolver))->runPhaseAIfNeeded($this->pdo, $legacyPath, $crashHook);
+            (new LegacyNonceArchivalManager($this->pathResolver, $guard))->runPhaseBIfNeeded($this->pdo, $legacyPath, $crashHook);
         } finally {
-            flock($handle, LOCK_UN);
-            fclose($handle);
-        }
-    }
-
-    private function isConsumedInFile(string $nonce): bool
-    {
-        if (!file_exists($this->jsonPath)) {
-            return false;
-        }
-        $raw = file_get_contents($this->jsonPath);
-        $records = is_string($raw) ? json_decode($raw, true) : [];
-        return is_array($records) && isset($records[$nonce]);
-    }
-
-    private function pruneExpiredInFile(int $now): int
-    {
-        if (!file_exists($this->jsonPath)) {
-            return 0;
-        }
-        $handle = fopen($this->jsonPath, 'c+');
-        if ($handle === false) {
-            return 0;
-        }
-        try {
-            if (!flock($handle, LOCK_EX)) {
-                return 0;
-            }
-            $size = filesize($this->jsonPath);
-            $content = $size > 0 ? (string)fread($handle, $size) : '[]';
-            $records = json_decode($content, true);
-            if (!is_array($records)) {
-                return 0;
-            }
-            $initialCount = count($records);
-            $records = array_filter($records, static fn ($rec) => isset($rec['expires_at']) && $rec['expires_at'] >= $now);
-            $pruned = $initialCount - count($records);
-            ftruncate($handle, 0);
-            rewind($handle);
-            fwrite($handle, (string)json_encode($records, JSON_PRETTY_PRINT));
-            fflush($handle);
-            return $pruned;
-        } finally {
-            flock($handle, LOCK_UN);
-            fclose($handle);
+            flock($lockHandle, LOCK_UN);
+            fclose($lockHandle);
         }
     }
 }

@@ -4,11 +4,10 @@ declare(strict_types=1);
 
 namespace UniversalAgentOS\Laravel\Commands;
 
-use UniversalAgentOS\Discovery\ProjectDiscoveryEngine;
-use UniversalAgentOS\Runtime\PathResolver;
+use UniversalAgentOS\Runtime\Cli\Handlers\ProfileDiscoverCommandHandler;
 
 /**
- * Artisan command to automatically discover project stack and update profile.
+ * Thin Artisan wrapper delegating agent-os:profile:discover to ProfileDiscoverCommandHandler (REM-H-05).
  */
 class AgentOsProfileDiscoverCommand extends BaseArtisanCommand
 {
@@ -19,10 +18,6 @@ class AgentOsProfileDiscoverCommand extends BaseArtisanCommand
 
     public function handle(): int
     {
-        $resolver = new PathResolver();
-        $discovery = new ProjectDiscoveryEngine($resolver);
-        $profile = $discovery->generateProfile($resolver->getProjectRootDir());
-        $this->info("Project profile successfully updated: " . ($profile['project_name'] ?? ''));
-        return 0;
+        return $this->dispatchPureHandler(new ProfileDiscoverCommandHandler(), 'profile:discover');
     }
 }

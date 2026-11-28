@@ -1,0 +1,67 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+foreach ([__DIR__ . '/../vendor/autoload.php', dirname(__DIR__, 3) . '/autoload.php'] as $candidate) {
+    if (is_file($candidate)) {
+        require_once $candidate;
+        break;
+    }
+}
+
+use UniversalAgentOS\Governance\Closure\Phase1ClosureDossierBuilder;
+use UniversalAgentOS\Security\Gate4Request;
+use UniversalAgentOS\Security\Gate4Verifier;
+use UniversalAgentOS\Security\Keys\PinnedEd25519KeyProvider;
+use UniversalAgentOS\Security\PathValidator;
+use UniversalAgentOS\Security\PersistentNonceStore;
+use UniversalAgentOS\Runtime\PathResolver;
+use UniversalAgentOS\Audit\JsonlAuditLogWriter;
+
+$opts = [];
+foreach (array_slice($argv, 1) as $arg) {
+    if (str_starts_with($arg, '--')) {
+        $parts = explode('=', substr($arg, 2), 2);
+        $opts[$parts[0]] = $parts[1] ?? true;
+    }
+}
+$root = isset($opts['root']) && is_string($opts['root']) ? $opts['root'] : (string)getcwd();
+$dossierFile = isset($opts['dossier']) && is_string($opts['dossier']) ? $opts['dossier'] : null;
+$sigFile = isset($opts['human-signature']) && is_string($opts['human-signature']) ? $opts['human-signature'] : null;
+
+if ($dossierFile === null || !is_file($dossierFile)) {
+    fwrite(STDERR, "BLOCKED [CLOSURE_DOSSIER_MISSING]: Pass --dossier=<path> containing verified Section 27 & Gate 1-6 evidence.\n");
+    exit(2);
+}
+
+try {
+    $raw = json_decode((string)file_get_contents($dossierFile), true, 512, JSON_THROW_ON_ERROR);
+    $dossier = (new Phase1ClosureDossierBuilder())->build(
+        (array)($raw['section27_criteria'] ?? []),
+        (array)($raw['assurance_items'] ?? []),
+        (array)($raw['production_gates'] ?? [])
+    );
+    $hash = (string)$dossier['closure_manifest_sha256'];
+
+    if ($sigFile === null || !is_file($sigFile)) {
+        fwrite(STDOUT, (string)json_encode(['status' => 'HUMAN_CHECKPOINT', 'closure_manifest_sha256' => $hash, 'action_required' => 'External human Ed25519 STAGE_ADVANCE signature binding spec_or_plan_sha256'], JSON_PRETTY_PRINT) . "\n");
+        exit(3);
+    }
+
+    $resolver = new PathResolver(projectRootDir: $root);
+    $verifier = new Gate4Verifier($resolver, new PersistentNonceStore($resolver), new PathValidator($resolver), new PinnedEd25519KeyProvider($resolver), new JsonlAuditLogWriter($resolver));
+    $tokenJson = (string)file_get_contents($sigFile);
+    $decoded = json_decode($tokenJson, false, 512, JSON_THROW_ON_ERROR);
+    $boundHash = (string)($decoded->payload->operation_details->spec_or_plan_sha256 ?? '');
+    if (!hash_equals($hash, $boundHash)) {
+        throw new RuntimeException('HUMAN_CHECKPOINT signature spec_or_plan_sha256 does not match closure_manifest_sha256.');
+    }
+    $req = new Gate4Request(basename($resolver->getProjectRootDir()), $resolver->getProjectRootDir(), 'PHASE1-CLOSURE', 13, 13, 'STAGE_ADVANCE');
+    $resp = $verifier->verifyToken($tokenJson, $req);
+    fwrite(STDOUT, (string)json_encode(['status' => 'Accepted by Human Authority', 'closure_manifest_sha256' => $hash, 'authorizer' => $resp->authorizer, 'nonce' => $resp->nonce], JSON_PRETTY_PRINT) . "\n");
+    exit(0);
+} catch (Throwable $e) {
+    fwrite(STDERR, 'BLOCKED: ' . $e->getMessage() . "\n");
+    exit(2);
+}

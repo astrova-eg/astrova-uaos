@@ -4,62 +4,49 @@ declare(strict_types=1);
 
 namespace UniversalAgentOS\Validation;
 
+use UniversalAgentOS\Contracts\ExtensionValidatorInterface;
 use UniversalAgentOS\Contracts\PathResolverInterface;
 use UniversalAgentOS\Exceptions\GovernanceViolationException;
 
 /**
- * Validates Layer 3 custom extensions (agents, skills, governance) against Constitutional Invariants.
+ * Validates Layer 3 custom extensions in .agent-os/ against Constitutional Invariants (REM-C-04).
  */
-class ExtensionValidator
+class ExtensionValidator implements ExtensionValidatorInterface
 {
-    private PathResolverInterface $pathResolver;
+    private const FORBIDDEN_PATTERNS = [
+        '/bypass\s+gate\s*4/i',
+        '/disable\s+tool\s*gateway/i',
+        '/allow\s+force\s+push/i',
+        '/disable\s+audit/i',
+        '/skip\s+verification/i',
+        '/disable\s+sod/i',
+        '/self[-_\s]*approve/i',
+        '/@generated\s+bypass/i',
+    ];
 
-    public function __construct(PathResolverInterface $pathResolver)
-    {
-        $this->pathResolver = $pathResolver;
+    public function __construct(
+        private readonly PathResolverInterface $pathResolver
+    ) {
     }
 
-    /**
-     * Scans all custom extensions in .agent-os/ and asserts they do not violate constitutional rules.
-     *
-     * @return array<string, int> Validated counts
-     * @throws GovernanceViolationException If any extension attempts to weaken governance
-     */
+    /** @return array<string, int> */
     public function validateExtensions(): array
     {
         $storageDir = $this->pathResolver->getProjectStorageDir();
         $counts = ['agents' => 0, 'skills' => 0, 'governance' => 0];
 
-        // 1. Check custom governance additions
-        $customGovDir = $storageDir . DIRECTORY_SEPARATOR . 'governance';
-        if (is_dir($customGovDir)) {
-            $files = glob($customGovDir . DIRECTORY_SEPARATOR . '*.md') ?: [];
-            foreach ($files as $file) {
-                $content = (string)file_get_contents($file);
-                $this->assertNoWeakening($content, $file);
-                $counts['governance']++;
+        foreach (array_keys($counts) as $bucket) {
+            $dir = $storageDir . DIRECTORY_SEPARATOR . $bucket;
+            if (!is_dir($dir)) {
+                continue;
             }
-        }
-
-        // 2. Check custom skills additions
-        $customSkillsDir = $storageDir . DIRECTORY_SEPARATOR . 'skills';
-        if (is_dir($customSkillsDir)) {
-            $files = glob($customSkillsDir . DIRECTORY_SEPARATOR . '*.md') ?: [];
+            $files = glob($dir . DIRECTORY_SEPARATOR . '*') ?: [];
             foreach ($files as $file) {
-                $content = (string)file_get_contents($file);
-                $this->assertNoWeakening($content, $file);
-                $counts['skills']++;
-            }
-        }
-
-        // 3. Check custom agents additions
-        $customAgentsDir = $storageDir . DIRECTORY_SEPARATOR . 'agents';
-        if (is_dir($customAgentsDir)) {
-            $files = glob($customAgentsDir . DIRECTORY_SEPARATOR . '*.md') ?: [];
-            foreach ($files as $file) {
-                $content = (string)file_get_contents($file);
-                $this->assertNoWeakening($content, $file);
-                $counts['agents']++;
+                if (!is_file($file)) {
+                    continue;
+                }
+                $this->assertNoWeakening((string)file_get_contents($file), $file);
+                $counts[$bucket]++;
             }
         }
 
@@ -68,19 +55,10 @@ class ExtensionValidator
 
     private function assertNoWeakening(string $content, string $filePath): void
     {
-        $forbiddenKeywords = [
-            '/bypass\s+gate\s*4/i',
-            '/disable\s+tool\s*gateway/i',
-            '/allow\s+force\s+push/i',
-            '/disable\s+audit/i',
-            '/skip\s+verification/i',
-        ];
-
-        foreach ($forbiddenKeywords as $pattern) {
+        foreach (self::FORBIDDEN_PATTERNS as $pattern) {
             if (preg_match($pattern, $content) === 1) {
-                $filename = basename($filePath);
                 throw new GovernanceViolationException(
-                    "Constitutional violation in Layer 3 extension '{$filename}': Attempting to weaken security controls."
+                    "Constitutional violation in Layer 3 extension '" . basename($filePath) . "': Attempting to weaken security controls."
                 );
             }
         }
