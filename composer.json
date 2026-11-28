@@ -1,6 +1,5 @@
 {
   "name": "universal-agent-os/agent-os",
-  "version": "2.0.0",
   "description": "Universal Agent Operating System: Independent, IDE-agnostic, multi-agent orchestration and governance runtime for PHP and Laravel.",
   "type": "library",
   "license": "MIT",
