@@ -1,49 +1,114 @@
-# Universal Agent Operating System (UAOS)
+<div align="center">
 
-**Enterprise-Grade, Governance-Driven Engineering Platform for Orchestrating, Securing, and Verifying PHP & Laravel Applications**
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/uaos-banner-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/uaos-banner-light.svg">
+  <img alt="Universal Agent Operating System (UAOS) by Astrova" src=".github/assets/uaos-banner-dark.svg" width="100%">
+</picture>
 
-Published and maintained by **[Astrova](https://www.astrova.online)**
+<br/><br/>
 
-[![Release](https://img.shields.io/badge/Release-v3.0.0-4F46E5?style=flat-square)](docs/12-release-management/changelog.md)
-[![PHP](https://img.shields.io/badge/PHP-%3E%3D8.2%20(64--bit)-777BB4?style=flat-square)](composer.json)
-[![Laravel](https://img.shields.io/badge/Laravel-11%20%7C%2012%20%7C%2013%20(Dev--Only)-FF2D20?style=flat-square)](composer.json)
-[![Tests](https://img.shields.io/badge/Tests-5%2C678%20Assertions%20Passed-10B981?style=flat-square)](#verification-and-quality-assurance)
-[![Governance](https://img.shields.io/badge/Gate%204%2F5-Ed25519%20%2B%20WORM-7C3AED?style=flat-square)](#security-architecture)
-[![Mode](https://img.shields.io/badge/Operating%20Mode-No--LLM%20Ready-0891B2?style=flat-square)](#no-llm-operating-mode)
-[![MCP](https://img.shields.io/badge/MCP-STDIO%20%26%20Streamable%20HTTP-2563EB?style=flat-square)](#mcp-stdio-and-protocol-integration)
-[![License](https://img.shields.io/badge/License-MIT-16A34A?style=flat-square)](LICENSE)
+<h3>Enterprise-Grade, Governance-Driven Engineering Platform for Orchestrating, Securing, and Verifying PHP &amp; Laravel Applications</h3>
+
+<p>Published and maintained by <a href="https://www.astrova.online"><strong>Astrova</strong></a></p>
+
+[![CI](https://img.shields.io/github/actions/workflow/status/astrova-eg/astrova-uaos/tests.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/astrova-eg/astrova-uaos/actions/workflows/tests.yml)
+[![Release](https://img.shields.io/badge/Release-v3.0.0-D97706?style=for-the-badge&logo=semanticrelease&logoColor=white)](docs/12-release-management/changelog.md)
+[![PHP](https://img.shields.io/badge/PHP-%3E%3D8.2%20(64--bit)-777BB4?style=for-the-badge&logo=php&logoColor=white)](composer.json)
+[![Laravel](https://img.shields.io/badge/Laravel-11%20%7C%2012%20%7C%2013%20(Dev--Only)-FF2D20?style=for-the-badge&logo=laravel&logoColor=white)](composer.json)
+[![Tests](https://img.shields.io/badge/Tests-5%2C678%20Local%20%7C%205%2C677%20CI-10B981?style=for-the-badge)](#13-verification-and-quality-assurance)
+[![Governance](https://img.shields.io/badge/Gate%204%2F5-Ed25519%20%2B%20WORM-7C3AED?style=for-the-badge)](#6-security-architecture--auditability)
+[![Mode](https://img.shields.io/badge/Operating%20Mode-No--LLM%20Ready-0891B2?style=for-the-badge)](#9-no-llm-operating-mode--optional-future-llm-integration)
+[![MCP](https://img.shields.io/badge/MCP-STDIO%20%26%20HTTP-2563EB?style=for-the-badge)](#8-mcp-stdio--protocol-integration)
+[![License](https://img.shields.io/badge/License-MIT-16A34A?style=for-the-badge)](LICENSE)
+
+<br/>
+
+<p>
+  <a href="#1-overview-vision--problems-addressed">Overview</a> &nbsp;•&nbsp;
+  <a href="#2-operational-status-matrix">Status Matrix</a> &nbsp;•&nbsp;
+  <a href="#3-architecture-overview--core-systems">Architecture</a> &nbsp;•&nbsp;
+  <a href="#4-agent-organization--shared-skills-registry">Agents &amp; Skills</a> &nbsp;•&nbsp;
+  <a href="#5-governance-lifecycle-stages--execution-gates">Gates 0–5</a> &nbsp;•&nbsp;
+  <a href="#6-security-architecture--auditability">Security</a> &nbsp;•&nbsp;
+  <a href="#7-cli-capabilities--binaries">CLI &amp; Binaries</a> &nbsp;•&nbsp;
+  <a href="#8-mcp-stdio--protocol-integration">MCP</a> &nbsp;•&nbsp;
+  <a href="#9-no-llm-operating-mode--optional-future-llm-integration">No-LLM Mode</a> &nbsp;•&nbsp;
+  <a href="#11-installation-configuration--quick-start">Quick Start</a> &nbsp;•&nbsp;
+  <a href="#13-verification-and-quality-assurance">Verification</a> &nbsp;•&nbsp;
+  <a href="#17-license--official-astrova-contact">Contact</a>
+</p>
+
+</div>
 
 ---
 
-## Table of Contents
+<table>
+<tr>
+<td width="50%" valign="top">
 
-1. [Overview, Vision & Problems Addressed](#overview-vision--problems-addressed)
-2. [Operational Status Matrix](#operational-status-matrix)
-3. [Architecture Overview & Core Systems](#architecture-overview--core-systems)
-4. [Agent Organization & Shared Skills Registry](#agent-organization--shared-skills-registry)
-5. [Governance, Lifecycle Stages & Execution Gates](#governance-lifecycle-stages--execution-gates)
-6. [Security Architecture & Auditability](#security-architecture--auditability)
-7. [CLI Capabilities & Binaries](#cli-capabilities--binaries)
-8. [MCP STDIO & Protocol Integration](#mcp-stdio-and-protocol-integration)
-9. [No-LLM Operating Mode & Optional Future LLM Integration](#no-llm-operating-mode--optional-future-llm-integration)
-10. [Platform Requirements, Windows Helpers & Laravel Compatibility](#platform-requirements-windows-helpers--laravel-compatibility)
-11. [Installation, Configuration & Quick Start](#installation-configuration--quick-start)
-12. [Common Operational Workflows](#common-operational-workflows)
-13. [Verification and Quality Assurance](#verification-and-quality-assurance)
-14. [Project Directory Structure](#project-directory-structure)
-15. [Development Guidelines, Contributions & Security](#development-guidelines-contributions--security)
-16. [Roadmap, Versioning & Release Policy](#roadmap-versioning--release-policy)
-17. [License & Official Astrova Contact](#license--official-astrova-contact)
+**Deterministic Control Plane**
+Role-isolated DI containers (`UaosRuntimeFactory`), default-deny `AuthorityPolicyValidator`, Separation of Duties (`SodPolicyValidator`), and ordered SQLite-backed `GateCoordinator` transitions.
+
+</td>
+<td width="50%" valign="top">
+
+**No-LLM Operational Core**
+Run `init`, `profile:discover`, `doctor`, `research:reindex`, `audit:verify`, `gate4:verify`, `mcp:serve`, and Stage `1–9` workflows out of the box with zero API keys or external AI providers.
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**Cryptographic Gates & WORM Audit**
+Stage `10+` and mutating commands fail closed without offline Ed25519 approval tokens (`Gate4Verifier`), replay-immune SQLite nonces, Named-Pipe trust anchors, and hash-chained `.jsonl` logs.
+
+</td>
+<td width="50%" valign="top">
+
+**Strictly Dev-Only Laravel Isolation**
+Installed strictly under `require-dev`; activates exclusively for non-production CLI execution (`DevConsoleRegistrar`) and excludes `.agent-os/` and dev artifacts from production deploys.
+
+</td>
+</tr>
+</table>
+
+<details>
+<summary><strong>Full Table of Contents (All 17 Sections)</strong></summary>
+
+1. [Overview, Vision & Problems Addressed](#1-overview-vision--problems-addressed)
+2. [Operational Status Matrix](#2-operational-status-matrix)
+3. [Architecture Overview & Core Systems](#3-architecture-overview--core-systems)
+4. [Agent Organization & Shared Skills Registry](#4-agent-organization--shared-skills-registry)
+5. [Governance, Lifecycle Stages & Execution Gates](#5-governance-lifecycle-stages--execution-gates)
+6. [Security Architecture & Auditability](#6-security-architecture--auditability)
+7. [CLI Capabilities & Binaries](#7-cli-capabilities--binaries)
+8. [MCP STDIO & Protocol Integration](#8-mcp-stdio--protocol-integration)
+9. [No-LLM Operating Mode & Optional Future LLM Integration](#9-no-llm-operating-mode--optional-future-llm-integration)
+10. [Platform Requirements, Windows Helpers & Laravel Compatibility](#10-platform-requirements-windows-helpers--laravel-compatibility)
+11. [Installation, Configuration & Quick Start](#11-installation-configuration--quick-start)
+12. [Common Operational Workflows](#12-common-operational-workflows)
+13. [Verification and Quality Assurance](#13-verification-and-quality-assurance)
+14. [Project Directory Structure](#14-project-directory-structure)
+15. [Development Guidelines, Contributions & Security](#15-development-guidelines-contributions--security)
+16. [Roadmap, Versioning & Release Policy](#16-roadmap-versioning--release-policy)
+17. [License & Official Astrova Contact](#17-license--official-astrova-contact)
+
+</details>
 
 ---
 
-## Overview, Vision & Problems Addressed
+## 1. Overview, Vision & Problems Addressed
 
 **Universal Agent Operating System (UAOS)** is a standalone, IDE-agnostic engineering control plane and multi-agent governance framework built in strict PHP `>= 8.2` for PHP and Laravel workspaces, published by **[Astrova](https://www.astrova.online)**.
 
 ### What UAOS Is
 
 UAOS separates **development governance and autonomous orchestration** from the **host application's production runtime**. Rather than trusting ad-hoc prompts with unrestricted filesystem and shell access, UAOS implements institutional checks in deterministic PHP: role-scoped DI containers (`UaosRuntimeFactory`), policy decision points (`AuthorityPolicyValidator`, `SodPolicyValidator`), ordered SQLite-backed approval gates (`GateCoordinator`), non-shell process sandboxing (`CommandPolicyValidator` + `ProcessRunner`), offline Ed25519 human approvals (`Gate4Verifier`), tamper-evident JSONL audit trails (`OutboxResultRecorder` + `AuditChainVerifier`), and Model Context Protocol (`McpServer` / `McpClient`) transport.
+
+> [!IMPORTANT]
+> UAOS is engineered strictly as a **development control plane** (`require-dev`). Production Laravel HTTP and queue workers never register UAOS services, commands, or signing primitives.
 
 ### Engineering Objectives & Problems Solved
 
@@ -58,24 +123,24 @@ UAOS separates **development governance and autonomous orchestration** from the 
 
 ---
 
-## Operational Status Matrix
+## 2. Operational Status Matrix
 
 UAOS explicitly distinguishes between verified runtime capabilities, optional integrations, future configuration-driven extensions, and deferred platforms:
 
 | Category | Status | Scope & Notes |
-| :--- | :--- | :--- |
-| **No-LLM Core Runtime & CLI (`bin/agent-os`)** | Operational | `init`, `profile:discover`, `profile:review`, `doctor`, `research:reindex`, `audit:verify`, `gate4:verify`, `mcp:serve` (STDIO), and non-mutating Stage `1–9` `run` workflows without LLM configuration. |
-| **Governance, Gates 0–5 & Outbox Audit** | Operational | Deterministic Gates `0–3`, RDEI research clearance (`Gate0ClearanceVerifier`), SQLite WAL v2 outbox (`OutboxResultRecorder`), hash-chained `.jsonl` verification (`AuditChainVerifier`), and fail-closed Gate `4–5` closure for Stage `10+`/mutating runs. |
-| **Windows Native Helpers (`bin/win32/*.exe`)** | Operational (Windows `x64`) | `uaos-proc-launch.exe`, `uaos-fs-guard.exe`, and `uaos-win32-pipe.exe` provide restricted job-object spawns, S1–S4 TOCTOU checks, and SID-verified Named Pipe IPC. |
-| **Dev-Only Laravel Console Integration** | Optional Integration | `UniversalAgentOSServiceProvider` exposes `agent-os:*` Artisan commands only outside production and outside HTTP requests via `DevConsoleRegistrar`. |
-| **IDE Adapters (`src/Adapters/`)** | Optional Integration | Built-in adapters for `cli`, `antigravity`, `cursor`, `windsurf`, `vscode`, `cline`, and `jetbrains`. |
-| **External Trust Anchor / WORM (`bin/agent-os-anchor`)** | Optional / Required for Stage 10+ | Local Named-Pipe trust anchor server and `WormReplicationShipper` required for `AUDIT_ANCHOR_UNAVAILABLE`/`REMOTE_WORM` checks on Stage `10+` & mutating operations. |
-| **LLM Autonomous Turn Loop (`HttpLlmProvider`)** | Optional / Future Config | Modular adapters (`OpenAiCompatibleAdapter`, `AnthropicAdapter`, `GeminiAdapter`) and `AgentExecutor` are implemented and dormant until an explicit `llm` config + ProgramData `llm.key` are provisioned. |
-| **Clean-Room Linux / Docker Gate 6** | Deferred Platform Support | Packaging exclusion recipes (`verification/ci/production-independence-smoke.yml`, `production-exclude.txt`) exist, but full Linux runtime & Docker CI execution remain deferred outside native Windows `x64`. |
+| :--- | :---: | :--- |
+| **No-LLM Core Runtime & CLI (`bin/agent-os`)** | `Operational` | `init`, `profile:discover`, `profile:review`, `doctor`, `research:reindex`, `audit:verify`, `gate4:verify`, `mcp:serve` (STDIO), and non-mutating Stage `1–9` `run` workflows without LLM configuration. |
+| **Governance, Gates 0–5 & Outbox Audit** | `Operational` | Deterministic Gates `0–3`, RDEI research clearance (`Gate0ClearanceVerifier`), SQLite WAL v2 outbox (`OutboxResultRecorder`), hash-chained `.jsonl` verification (`AuditChainVerifier`), and fail-closed Gate `4–5` closure for Stage `10+`/mutating runs. |
+| **Windows Native Helpers (`bin/win32/*.exe`)** | `Operational (Windows x64)` | `uaos-proc-launch.exe`, `uaos-fs-guard.exe`, and `uaos-win32-pipe.exe` provide restricted job-object spawns, S1–S4 TOCTOU checks, and SID-verified Named Pipe IPC. |
+| **Dev-Only Laravel Console Integration** | `Optional Integration` | `UniversalAgentOSServiceProvider` exposes `agent-os:*` Artisan commands only outside production and outside HTTP requests via `DevConsoleRegistrar`. |
+| **IDE Adapters (`src/Adapters/`)** | `Optional Integration` | Built-in adapters for `cli`, `antigravity`, `cursor`, `windsurf`, `vscode`, `cline`, and `jetbrains`. |
+| **External Trust Anchor / WORM (`bin/agent-os-anchor`)** | `Optional / Req. Stage 10+` | Local Named-Pipe trust anchor server and `WormReplicationShipper` required for `AUDIT_ANCHOR_UNAVAILABLE`/`REMOTE_WORM` checks on Stage `10+` & mutating operations. |
+| **LLM Autonomous Turn Loop (`HttpLlmProvider`)** | `Optional / Future Config` | Modular adapters (`OpenAiCompatibleAdapter`, `AnthropicAdapter`, `GeminiAdapter`) and `AgentExecutor` are implemented and dormant until an explicit `llm` config + ProgramData `llm.key` are provisioned. |
+| **Clean-Room Linux / Docker Gate 6** | `Deferred Platform` | Packaging exclusion recipes (`verification/ci/production-independence-smoke.yml`, `production-exclude.txt`) exist, but full Linux runtime & Docker CI execution remain deferred outside native Windows `x64`. |
 
 ---
 
-## Architecture Overview & Core Systems
+## 3. Architecture Overview & Core Systems
 
 UAOS composes runtime containers strictly by execution role (`UaosRuntimeFactory`), isolating inspection roles (`dev_submitter`, `audit`) from orchestration and runner credentials (`cli`, `runner`):
 
@@ -100,7 +165,8 @@ flowchart TB
     MCP["McpServer (STDIO) / GovernedMcpProxy"] --> ToolGW
 ```
 
-### Core Systems & Responsibilities
+<details open>
+<summary><strong>Core Systems &amp; Responsibilities (10 Subsystems)</strong></summary>
 
 | Subsystem | Namespace / Module | Core Responsibility |
 | :--- | :--- | :--- |
@@ -115,13 +181,16 @@ flowchart TB
 | **CLI, MCP & Bridges** | `UniversalAgentOS\Runtime\Cli`, `Mcp`, `Runtime\Bridge` | `CliKernel`, pure-PHP handlers, `McpServer`, `McpClient`, `GovernedMcpProxy`, `StreamableHttpTransport`, `RunnerBridgeServer` / `RunnerBridgeClient`. |
 | **Discovery, Adapters & Optional LLM** | `Discovery`, `Adapters`, `Llm`, `Laravel`, `Provisioning` | `ProjectDiscoveryEngine`, `AdapterRegistry` (7 IDE/CLI adapters), `HttpLlmProvider`, `LlmCredentialLoader`, dev-only `UniversalAgentOSServiceProvider`, `HostProvisioner` / `HostDeprovisioner`. |
 
+</details>
+
 ---
 
-## Agent Organization & Shared Skills Registry
+## 4. Agent Organization & Shared Skills Registry
 
 Agent definitions (`resources/agents/`) and canonical skills (`resources/skills/`) are indexed deterministically with SHA-256 integrity digests inside `resources/registry/`.
 
-### 14 Functional Departments (112 Registered Agents)
+<details open>
+<summary><strong>14 Functional Departments (112 Registered Agents)</strong></summary>
 
 Verified directly from [`resources/registry/department-registry.json`](resources/registry/department-registry.json) (`total_departments: 14`, `112` total agents in `agent-registry.json`):
 
@@ -142,7 +211,10 @@ Verified directly from [`resources/registry/department-registry.json`](resources
 | `DEPT-M` | Independent Review & Technical Audit | `M_independent_audit` | 2 | 8 |
 | `DEPT-N` | Technical Documentation, Knowledge & Closure | `N_documentation_closure` | 3 | 6 |
 
-### 23 Shared Canonical Skills
+</details>
+
+<details open>
+<summary><strong>23 Shared Canonical Skills</strong></summary>
 
 Verified from [`resources/registry/skill-registry.json`](resources/registry/skill-registry.json) (`total_skills: 23`, loaded and digest-verified by `SkillEngine` / `SkillDigestVerifier`):
 
@@ -154,9 +226,11 @@ Verified from [`resources/registry/skill-registry.json`](resources/registry/skil
 | **API, Performance & Verification** | `SKILL-API-001`, `SKILL-PERF-001`, `SKILL-REVIEW-001`, `SKILL-TEST-001` |
 | **Governance, DevOps & Documentation** | `SKILL-DOC-001`, `SKILL-DEVOPS-001`, `SKILL-GIT-001`, `SKILL-VER-001` |
 
+</details>
+
 ---
 
-## Governance, Lifecycle Stages & Execution Gates
+## 5. Governance, Lifecycle Stages & Execution Gates
 
 UAOS models engineering work across **14 workflow specifications** (`resources/workflows/01-discovery-and-analysis.md` through `14-system-closure.md`) enforced by deterministic gates and state transitions (`StageOutcomeMapper`).
 
@@ -198,9 +272,12 @@ flowchart LR
 
 ---
 
-## Security Architecture
+## 6. Security Architecture & Auditability
 
 UAOS implements defense-in-depth across file access, command execution, network retrieval, credentials, IPC, and audit logging:
+
+> [!CAUTION]
+> Any audit digest mismatch, un-audited terminal state, missing Gate 4 approval token on Stage `10+` / mutating operations, or unauthorized shell invocation fails closed and transitions execution to terminal `HARD_LOCK` or `BLOCKED`.
 
 - **Tiered Path Confinement (`PathValidator` & `PathPolicyClassifier`):**
   - `ABSOLUTE_DENY`: `.agent-os/.secrets`, `.agent-os/state`, `.agent-os/audit`, `.agent-os/governance`, `.agent-os/research`, `.git`, `vendor`, `node_modules`, `composer.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lockb`.
@@ -214,7 +291,7 @@ UAOS implements defense-in-depth across file access, command execution, network 
 
 ---
 
-## CLI Capabilities & Binaries
+## 7. CLI Capabilities & Binaries
 
 Composer installs **6 CLI executables** declared in [`composer.json`](composer.json):
 
@@ -246,7 +323,7 @@ Verified directly from [`CliKernel.php`](src/Runtime/Cli/CliKernel.php) and `src
 
 ---
 
-## MCP STDIO and Protocol Integration
+## 8. MCP STDIO & Protocol Integration
 
 UAOS implements both an **MCP Server** (`src/Mcp/McpServer.php`) and a governed **MCP Client / Proxy** (`src/Mcp/McpClient.php`, `src/Mcp/GovernedMcpProxy.php`, `src/Mcp/StreamableHttpTransport.php`):
 
@@ -263,7 +340,10 @@ UAOS implements both an **MCP Server** (`src/Mcp/McpServer.php`) and a governed 
 
 ---
 
-## No-LLM Operating Mode & Optional Future LLM Integration
+## 9. No-LLM Operating Mode & Optional Future LLM Integration
+
+> [!TIP]
+> You do **not** need OpenAI, Anthropic, Gemini, or any API key to operate UAOS. All core governance, diagnostics, research verification, audit verification, STDIO MCP serving, and non-mutating Stage `1–9` runs work natively out of the box.
 
 ### No-LLM Operating Mode (Default, Active Out of the Box)
 
@@ -303,7 +383,7 @@ UAOS retains full modularity to enable multi-turn model reasoning (`AgentExecuto
 
 ---
 
-## Platform Requirements, Windows Helpers & Laravel Compatibility
+## 10. Platform Requirements, Windows Helpers & Laravel Compatibility
 
 ### PHP & Extension Requirements (`composer.json`)
 
@@ -311,6 +391,9 @@ UAOS retains full modularity to enable multi-turn model reasoning (`AgentExecuto
 - **Required Extensions:** `ext-json`, `ext-hash`, `ext-mbstring`, `ext-sodium`, `ext-pdo_sqlite`, `ext-intl`, `ext-curl`
 - **Primary Validated OS:** Windows `x64` (`windows-latest` / native Laragon PHP)
 - **Deferred Platform Support:** Clean-room Linux & Docker Gate 6 container testing (`verification/ci/production-independence-smoke.yml`) are deferred and not claimed complete.
+
+> [!NOTE]
+> Full Linux runtime daemons and Docker Gate 6 container execution remain deferred outside native Windows `x64`; packaging exclusion recipes (`verification/ci/production-independence-smoke.yml`, `production-exclude.txt`) are maintained alongside Windows CI verification.
 
 ### Windows Native Runtime Helpers (`bin/win32/` & `scripts/win32/`)
 
@@ -331,7 +414,7 @@ UAOS retains full modularity to enable multi-turn model reasoning (`AgentExecuto
 
 ---
 
-## Installation, Configuration & Quick Start
+## 11. Installation, Configuration & Quick Start
 
 ### Standalone UAOS Workspace / CLI Installation
 
@@ -357,7 +440,8 @@ On production builds, always install without dev dependencies:
 composer install --no-dev --no-interaction --optimize-autoloader
 ```
 
-### Generated `.agent-os/` Project Workspace
+<details open>
+<summary><strong>Generated <code>.agent-os/</code> Project Workspace Layout</strong></summary>
 
 Running `php bin/agent-os init` initializes `.agent-os/` inside the target project root with a default `.gitignore` isolating mutable state and `.secrets/`:
 
@@ -375,9 +459,11 @@ Running `php bin/agent-os init` initializes `.agent-os/` inside the target proje
 └── project-profile.json       # Auto-discovered stack metadata
 ```
 
+</details>
+
 ---
 
-## Common Operational Workflows
+## 12. Common Operational Workflows
 
 ```powershell
 # 1. Initialize workspace and profile stack (No LLM needed)
@@ -411,7 +497,7 @@ php bin/agent-os research:reindex --root=C:\path\to\project
 
 ---
 
-## Verification and Quality Assurance
+## 13. Verification and Quality Assurance
 
 UAOS ships a comprehensive automated test harness covering unit, integration, security/adversarial, MCP, adapter parity, outbox crash recovery, SSRF, TOCTOU, and end-to-end CLI/runtime checks:
 
@@ -420,15 +506,18 @@ composer validate --strict --no-interaction
 php tests/run-all-tests.php
 ```
 
-**Verified Test Run Metrics (`v3.0.0` baseline prior to doc-only updates):**
-- **Test Runner:** `php tests/run-all-tests.php` — **`5,678 / 5,678` assertions passed (`0` failed, `0` skipped)**
+**Verified Test Run Metrics (`v3.0.0` baseline & GitHub Actions CI):**
+- **Test Runner (Local Baseline):** `php tests/run-all-tests.php` — **`5,678 / 5,678` assertions passed (`0` failed, `0` skipped)**
 - **Zero-Skip Policy (`VerificationOutputParser`):** Rejects skipped/incomplete checks (`SKIPPED_CHECKS_FORBIDDEN`) and zero-assertion suite outputs (`ZERO_ASSERTIONS_REJECTED`) on behavioral/security suites.
 - **Line Ceiling Check (`src/`, `bin/`, `verification/`):** `OVER_150_ALL=0` (every executable PHP file adheres to `<= 150` physical lines).
-- **CI Workflow ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)):** Configured for `windows-latest` (`PHP 8.2`, `PHP 8.3`) covering strict Composer validation, PHP lint, 150-line check, full test suite, and `.gitattributes` release archive hygiene verification. *(Note: GitHub Actions runs upon publication to GitHub.)*
+- **CI Workflow ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)):** Active and passing on `windows-latest` (`PHP 8.2`, `PHP 8.3`) with isolated runner temp/ACL hardening and real `laravel/framework` fixture validation (`5,677 / 5,677` CI assertions passed), covering strict Composer validation, PHP lint, 150-line check, full test suite, and `.gitattributes` release archive hygiene verification.
 
 ---
 
-## Project Directory Structure
+## 14. Project Directory Structure
+
+<details open>
+<summary><strong>Repository Tree (<code>astrova-uaos/</code>)</strong></summary>
 
 ```text
 astrova-uaos/
@@ -469,6 +558,8 @@ astrova-uaos/
 └── verification/               # Clean-room probes, streaming/MCP fixtures & Linux gate recipe
 ```
 
+</details>
+
 ### Detailed Documentation Links
 
 - [Master Documentation Index](docs/DOCUMENTATION-INDEX.md) & [Documentation Portal](docs/README.md)
@@ -478,14 +569,14 @@ astrova-uaos/
 
 ---
 
-## Development Guidelines, Contributions & Security
+## 15. Development Guidelines, Contributions & Security
 
 - **Contributions:** Review [CONTRIBUTING.md](CONTRIBUTING.md) and abide by the [Code of Conduct](CODE_OF_CONDUCT.md). All PRs must follow Conventional Commits, preserve the 150-line rule, keep `.agent-os/` artifacts uncommitted, and pass `php tests/run-all-tests.php` + `.github/pull_request_template.md`.
 - **Security Vulnerabilities:** Do **not** disclose vulnerabilities publicly. Report privately via [GitHub Security Advisories](https://github.com/astrova-eg/astrova-uaos/security/advisories/new) or the private Astrova contacts in [SECURITY.md](SECURITY.md).
 
 ---
 
-## Roadmap, Versioning & Release Policy
+## 16. Roadmap, Versioning & Release Policy
 
 UAOS strictly follows **Semantic Versioning 2.0.0** ([`resources/governance/VERSIONING-POLICY.md`](resources/governance/VERSIONING-POLICY.md), [`docs/12-release-management/versioning-policy.md`](docs/12-release-management/versioning-policy.md)). Git release tags are the authoritative package version (`composer.json` omits a root `version` key per Composer/Packagist convention).
 
@@ -497,10 +588,16 @@ UAOS strictly follows **Semantic Versioning 2.0.0** ([`resources/governance/VERS
 
 ---
 
-## License & Official Astrova Contact
+## 17. License & Official Astrova Contact
 
 - **License:** Released under the [MIT License](LICENSE).
 - **Publisher:** **Astrova**
 - **Website:** [https://www.astrova.online](https://www.astrova.online)
 - **Developer & Security Email:** [dev@astrova.online](mailto:dev@astrova.online)
 - **WhatsApp:** [+20 106 735 7431](https://wa.me/201067357431)
+
+---
+
+<div align="center">
+  <sub>Built &amp; governed with deterministic engineering discipline by <a href="https://www.astrova.online"><strong>Astrova</strong></a> &nbsp;•&nbsp; Universal Agent Operating System (UAOS) &nbsp;•&nbsp; MIT License</sub>
+</div>
