@@ -17,13 +17,13 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup PHP Environment
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: json, hash, mbstring, sodium, pdo_sqlite, intl, curl
+          extensions: json, hash, mbstring, sodium, pdo_sqlite, intl, curl, openssl, tokenizer, fileinfo, ctype, dom, xml
           coverage: none
 
       - name: Validate composer.json (Strict)
@@ -56,6 +56,27 @@ jobs:
             $over | Write-Output
             exit 1
           }
+
+      - name: Prepare Isolated Test Environment
+        shell: pwsh
+        run: |
+          $ciTmp = Join-Path $env:RUNNER_TEMP "uaos-tmp"
+          New-Item -ItemType Directory -Force -Path $ciTmp | Out-Null
+          "TEMP=$ciTmp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TMP=$ciTmp"  | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          $laravelHost = Join-Path $env:RUNNER_TEMP "laravel-host"
+          New-Item -ItemType Directory -Force -Path $laravelHost | Out-Null
+          $fixtureJson = '{"name":"uaos/ci-laravel-fixture","description":"Isolated CI Laravel framework fixture","license":"MIT","require":{"laravel/framework":"^11.0 || ^12.0"},"minimum-stability":"stable"}'
+          [System.IO.File]::WriteAllText((Join-Path $laravelHost "composer.json"), $fixtureJson, [System.Text.UTF8Encoding]::new($false))
+          composer install --working-dir="$laravelHost" --prefer-dist --no-progress --no-interaction
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "UAOS_LARAVEL_VENDOR_AUTOLOAD=$(Join-Path $laravelHost 'vendor\autoload.php')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          $env:TEMP = $ciTmp
+          $env:TMP  = $ciTmp
+          php bin/agent-os init
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Full UAOS Automated Test Suite (5,678 Assertions Baseline)
         run: php tests/run-all-tests.php
