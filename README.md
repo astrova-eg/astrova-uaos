@@ -1,3 +1,5 @@
+<a id="top"></a>
+
 <div align="center">
 
 <picture>
@@ -19,7 +21,7 @@
 [![Tests](https://img.shields.io/badge/Tests-5%2C678%20Local%20%7C%205%2C677%20CI-10B981?style=for-the-badge)](#13-verification-and-quality-assurance)
 [![Governance](https://img.shields.io/badge/Gate%204%2F5-Ed25519%20%2B%20WORM-7C3AED?style=for-the-badge)](#6-security-architecture--auditability)
 [![Mode](https://img.shields.io/badge/Operating%20Mode-No--LLM%20Ready-0891B2?style=for-the-badge)](#9-no-llm-operating-mode--optional-future-llm-integration)
-[![MCP](https://img.shields.io/badge/MCP-STDIO%20%26%20HTTP-2563EB?style=for-the-badge)](#8-mcp-stdio--protocol-integration)
+[![MCP](https://img.shields.io/badge/MCP-STDIO%20%26%20Streamable%20HTTP-2563EB?style=for-the-badge)](#8-mcp-stdio--protocol-integration)
 [![License](https://img.shields.io/badge/License-MIT-16A34A?style=for-the-badge)](LICENSE)
 
 <br/>
@@ -47,28 +49,28 @@
 <tr>
 <td width="50%" valign="top">
 
-**Deterministic Control Plane**
-Role-isolated DI containers (`UaosRuntimeFactory`), default-deny `AuthorityPolicyValidator`, Separation of Duties (`SodPolicyValidator`), and ordered SQLite-backed `GateCoordinator` transitions.
+<h4>Deterministic Control Plane</h4>
+<p>Role-isolated DI containers (<code>UaosRuntimeFactory</code>), default-deny <code>AuthorityPolicyValidator</code>, Separation of Duties (<code>SodPolicyValidator</code>), and ordered SQLite-backed <code>GateCoordinator</code> transitions.</p>
 
 </td>
 <td width="50%" valign="top">
 
-**No-LLM Operational Core**
-Run `init`, `profile:discover`, `doctor`, `research:reindex`, `audit:verify`, `gate4:verify`, `mcp:serve`, and Stage `1–9` workflows out of the box with zero API keys or external AI providers.
+<h4>No-LLM Operational Core</h4>
+<p>Run <code>init</code>, <code>profile:discover</code>, <code>doctor</code>, <code>research:reindex</code>, <code>audit:verify</code>, <code>gate4:verify</code>, <code>mcp:serve</code>, and Stage <code>1–9</code> workflows out of the box with zero API keys or external AI providers.</p>
 
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
 
-**Cryptographic Gates & WORM Audit**
-Stage `10+` and mutating commands fail closed without offline Ed25519 approval tokens (`Gate4Verifier`), replay-immune SQLite nonces, Named-Pipe trust anchors, and hash-chained `.jsonl` logs.
+<h4>Cryptographic Gates &amp; WORM Audit</h4>
+<p>Stage <code>10+</code> and mutating commands fail closed without offline Ed25519 approval tokens (<code>Gate4Verifier</code>), replay-immune SQLite nonces, Named-Pipe trust anchors, and hash-chained <code>.jsonl</code> logs.</p>
 
 </td>
 <td width="50%" valign="top">
 
-**Strictly Dev-Only Laravel Isolation**
-Installed strictly under `require-dev`; activates exclusively for non-production CLI execution (`DevConsoleRegistrar`) and excludes `.agent-os/` and dev artifacts from production deploys.
+<h4>Strictly Dev-Only Laravel Isolation</h4>
+<p>Installed strictly under <code>require-dev</code>; activates exclusively for non-production CLI execution (<code>DevConsoleRegistrar</code>) and excludes <code>.agent-os/</code> and dev artifacts from production deploys.</p>
 
 </td>
 </tr>
@@ -108,7 +110,34 @@ Installed strictly under `require-dev`; activates exclusively for non-production
 UAOS separates **development governance and autonomous orchestration** from the **host application's production runtime**. Rather than trusting ad-hoc prompts with unrestricted filesystem and shell access, UAOS implements institutional checks in deterministic PHP: role-scoped DI containers (`UaosRuntimeFactory`), policy decision points (`AuthorityPolicyValidator`, `SodPolicyValidator`), ordered SQLite-backed approval gates (`GateCoordinator`), non-shell process sandboxing (`CommandPolicyValidator` + `ProcessRunner`), offline Ed25519 human approvals (`Gate4Verifier`), tamper-evident JSONL audit trails (`OutboxResultRecorder` + `AuditChainVerifier`), and Model Context Protocol (`McpServer` / `McpClient`) transport.
 
 > [!IMPORTANT]
-> UAOS is engineered strictly as a **development control plane** (`require-dev`). Production Laravel HTTP and queue workers never register UAOS services, commands, or signing primitives.
+> UAOS is engineered strictly as a **development control plane** (`require-dev`). Production Laravel HTTP requests and queue workers never register UAOS services, commands, or signing primitives.
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+<h4>Without UAOS (Ad-Hoc AI Workflows)</h4>
+<ul>
+  <li>Unrestricted filesystem &amp; shell access</li>
+  <li>Same actor proposes, writes &amp; approves changes</li>
+  <li>Hard-coupled external API keys required for simple tasks</li>
+  <li>Monolithic edits drifting past maintainability bounds</li>
+</ul>
+
+</td>
+<td width="50%" valign="top">
+
+<h4>With UAOS Control Plane</h4>
+<ul>
+  <li>Canonical <code>PathValidator</code> &amp; non-shell <code>ProcessRunner</code> confinement</li>
+  <li>Strict 14-department Separation of Duties (SoD)</li>
+  <li>No-LLM operational workflows out of the box</li>
+  <li>Four-tier 150-line physical file governance enforced by gates</li>
+</ul>
+
+</td>
+</tr>
+</table>
 
 ### Engineering Objectives & Problems Solved
 
@@ -121,22 +150,43 @@ UAOS separates **development governance and autonomous orchestration** from the 
 | **Mandatory external LLM coupling** | Core governance, diagnostics, verification, research indexing, MCP STDIO serving, and Stage `1–9` workflows operate natively in **No-LLM mode** with zero API keys required. |
 | **Monolithic unmaintainable AI edits** | Enforces a four-tier **150 physical line limit** (`PhysicalLineCounter` / `GovernanceRuleChecker`) unless covered by an offline Ed25519-signed exception record. |
 
+<p align="right"><sub><a href="#top">↑ Back to top</a></sub></p>
+
 ---
 
 ## 2. Operational Status Matrix
 
 UAOS explicitly distinguishes between verified runtime capabilities, optional integrations, future configuration-driven extensions, and deferred platforms:
 
+<table>
+<tr>
+<td width="33%" valign="top" align="center">
+  <strong>🟢 Core Runtime &amp; Win32</strong><br/>
+  <sub>No-LLM CLI, Gates 0–5, Outbox Audit &amp; Win32 Native Helpers operational</sub>
+</td>
+<td width="33%" valign="top" align="center">
+  <strong>🔵 Optional Integrations</strong><br/>
+  <sub>Dev-Only Laravel Console, 7 IDE Adapters, Trust Anchor &amp; Dormant LLM Adapters</sub>
+</td>
+<td width="33%" valign="top" align="center">
+  <strong>🟡 Deferred Platforms</strong><br/>
+  <sub>Clean-room Linux &amp; Docker Gate 6 container verification outside Windows x64</sub>
+</td>
+</tr>
+</table>
+
 | Category | Status | Scope & Notes |
 | :--- | :---: | :--- |
-| **No-LLM Core Runtime & CLI (`bin/agent-os`)** | `Operational` | `init`, `profile:discover`, `profile:review`, `doctor`, `research:reindex`, `audit:verify`, `gate4:verify`, `mcp:serve` (STDIO), and non-mutating Stage `1–9` `run` workflows without LLM configuration. |
-| **Governance, Gates 0–5 & Outbox Audit** | `Operational` | Deterministic Gates `0–3`, RDEI research clearance (`Gate0ClearanceVerifier`), SQLite WAL v2 outbox (`OutboxResultRecorder`), hash-chained `.jsonl` verification (`AuditChainVerifier`), and fail-closed Gate `4–5` closure for Stage `10+`/mutating runs. |
-| **Windows Native Helpers (`bin/win32/*.exe`)** | `Operational (Windows x64)` | `uaos-proc-launch.exe`, `uaos-fs-guard.exe`, and `uaos-win32-pipe.exe` provide restricted job-object spawns, S1–S4 TOCTOU checks, and SID-verified Named Pipe IPC. |
-| **Dev-Only Laravel Console Integration** | `Optional Integration` | `UniversalAgentOSServiceProvider` exposes `agent-os:*` Artisan commands only outside production and outside HTTP requests via `DevConsoleRegistrar`. |
-| **IDE Adapters (`src/Adapters/`)** | `Optional Integration` | Built-in adapters for `cli`, `antigravity`, `cursor`, `windsurf`, `vscode`, `cline`, and `jetbrains`. |
-| **External Trust Anchor / WORM (`bin/agent-os-anchor`)** | `Optional / Req. Stage 10+` | Local Named-Pipe trust anchor server and `WormReplicationShipper` required for `AUDIT_ANCHOR_UNAVAILABLE`/`REMOTE_WORM` checks on Stage `10+` & mutating operations. |
-| **LLM Autonomous Turn Loop (`HttpLlmProvider`)** | `Optional / Future Config` | Modular adapters (`OpenAiCompatibleAdapter`, `AnthropicAdapter`, `GeminiAdapter`) and `AgentExecutor` are implemented and dormant until an explicit `llm` config + ProgramData `llm.key` are provisioned. |
-| **Clean-Room Linux / Docker Gate 6** | `Deferred Platform` | Packaging exclusion recipes (`verification/ci/production-independence-smoke.yml`, `production-exclude.txt`) exist, but full Linux runtime & Docker CI execution remain deferred outside native Windows `x64`. |
+| **No-LLM Core Runtime & CLI (`bin/agent-os`)** | `🟢 Operational` | `init`, `profile:discover`, `profile:review`, `doctor`, `research:reindex`, `audit:verify`, `gate4:verify`, `mcp:serve` (STDIO), and non-mutating Stage `1–9` `run` workflows without LLM configuration. |
+| **Governance, Gates 0–5 & Outbox Audit** | `🟢 Operational` | Deterministic Gates `0–3`, RDEI research clearance (`Gate0ClearanceVerifier`), SQLite WAL v2 outbox (`OutboxResultRecorder`), hash-chained `.jsonl` verification (`AuditChainVerifier`), and fail-closed Gate `4–5` closure for Stage `10+`/mutating runs. |
+| **Windows Native Helpers (`bin/win32/*.exe`)** | `🟢 Operational (Windows x64)` | `uaos-proc-launch.exe`, `uaos-fs-guard.exe`, and `uaos-win32-pipe.exe` provide restricted job-object spawns, S1–S4 TOCTOU checks, and SID-verified Named Pipe IPC. |
+| **Dev-Only Laravel Console Integration** | `🔵 Optional Integration` | `UniversalAgentOSServiceProvider` exposes `agent-os:*` Artisan commands only outside production and outside HTTP requests via `DevConsoleRegistrar`. |
+| **IDE Adapters (`src/Adapters/`)** | `🔵 Optional Integration` | Built-in adapters for `cli`, `antigravity`, `cursor`, `windsurf`, `vscode`, `cline`, and `jetbrains`. |
+| **External Trust Anchor / WORM (`bin/agent-os-anchor`)** | `🔵 Optional / Req. Stage 10+` | Local Named-Pipe trust anchor server and `WormReplicationShipper` required for `AUDIT_ANCHOR_UNAVAILABLE`/`REMOTE_WORM` checks on Stage `10+` & mutating operations. |
+| **LLM Autonomous Turn Loop (`HttpLlmProvider`)** | `🔵 Optional / Future Config` | Modular adapters (`OpenAiCompatibleAdapter`, `AnthropicAdapter`, `GeminiAdapter`) and `AgentExecutor` are implemented and dormant until an explicit `llm` config + ProgramData `llm.key` are provisioned. |
+| **Clean-Room Linux / Docker Gate 6** | `🟡 Deferred Platform Support` | Packaging exclusion recipes (`verification/ci/production-independence-smoke.yml`, `production-exclude.txt`) exist, but full Linux runtime & Docker CI execution remain deferred outside native Windows `x64`. |
+
+<p align="right"><sub><a href="#top">↑ Back to top</a></sub></p>
 
 ---
 
@@ -166,7 +216,7 @@ flowchart TB
 ```
 
 <details open>
-<summary><strong>Core Systems &amp; Responsibilities (10 Subsystems)</strong></summary>
+<summary><strong>Core Systems &amp; Responsibilities (10 Verified Subsystems)</strong></summary>
 
 | Subsystem | Namespace / Module | Core Responsibility |
 | :--- | :--- | :--- |
@@ -183,11 +233,25 @@ flowchart TB
 
 </details>
 
+<p align="right"><sub><a href="#top">↑ Back to top</a></sub></p>
+
 ---
 
 ## 4. Agent Organization & Shared Skills Registry
 
 Agent definitions (`resources/agents/`) and canonical skills (`resources/skills/`) are indexed deterministically with SHA-256 integrity digests inside `resources/registry/`.
+
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/uaos-topology-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/uaos-topology-light.svg">
+  <img alt="UAOS Institutional Topology: 14 Departments, 112 Agents, and 23 Shared Skills" src=".github/assets/uaos-topology-dark.svg" width="100%">
+</picture>
+
+</div>
+
+<br/>
 
 <details open>
 <summary><strong>14 Functional Departments (112 Registered Agents)</strong></summary>
@@ -228,6 +292,8 @@ Verified from [`resources/registry/skill-registry.json`](resources/registry/skil
 
 </details>
 
+<p align="right"><sub><a href="#top">↑ Back to top</a></sub></p>
+
 ---
 
 ## 5. Governance, Lifecycle Stages & Execution Gates
@@ -267,8 +333,24 @@ flowchart LR
     OutboxRemote --> Closed
 ```
 
-- **Quality-First Rules:** Trivial `L0` prompts bypass heavy research cleanly at Gate 0, whereas `L1–L4` architectural or implementation tasks fail closed unless backed by an eligible, fresh, SHA-256 sealed `ResearchDossier`.
-- **Four-Tier 150-Line Governance ([FILE-SIZE-GOVERNANCE.md](resources/governance/FILE-SIZE-GOVERNANCE.md)):** Every executable source/test/script file is governed at `<= 150` physical lines unless exempted via a schema-verified, offline-signed record in `resources/governance/file-size-exceptions.json`.
+<table>
+<tr>
+<td width="50%" valign="top">
+
+<h4>Quality-First Rules (RDEI Gate 0)</h4>
+<p>Trivial <code>L0</code> prompts bypass heavy research cleanly at Gate 0, whereas <code>L1–L4</code> architectural or implementation tasks fail closed unless backed by an eligible, fresh, SHA-256 sealed <code>ResearchDossier</code>.</p>
+
+</td>
+<td width="50%" valign="top">
+
+<h4>Four-Tier 150-Line Governance</h4>
+<p>Per <a href="resources/governance/FILE-SIZE-GOVERNANCE.md"><code>FILE-SIZE-GOVERNANCE.md</code></a>, every executable source/test/script file is governed at <code>&lt;= 150</code> physical lines unless exempted via a schema-verified, offline-signed record in <code>resources/governance/file-size-exceptions.json</code>.</p>
+
+</td>
+</tr>
+</table>
+
+<p align="right"><sub><a href="#top">↑ Back to top</a></sub></p>
 
 ---
 
@@ -279,15 +361,62 @@ UAOS implements defense-in-depth across file access, command execution, network 
 > [!CAUTION]
 > Any audit digest mismatch, un-audited terminal state, missing Gate 4 approval token on Stage `10+` / mutating operations, or unauthorized shell invocation fails closed and transitions execution to terminal `HARD_LOCK` or `BLOCKED`.
 
-- **Tiered Path Confinement (`PathValidator` & `PathPolicyClassifier`):**
-  - `ABSOLUTE_DENY`: `.agent-os/.secrets`, `.agent-os/state`, `.agent-os/audit`, `.agent-os/governance`, `.agent-os/research`, `.git`, `vendor`, `node_modules`, `composer.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lockb`.
-  - `GATE4_FILE_SENSITIVE`: `.agent-os/config.json`, `.agent-os/config/*`, `.agent-os/project-profile.json`, `composer.json`, `routes/console.php`, `bootstrap/providers.php`, `config/*`, `database/migrations/*`, `app/Http/Middleware/*`.
-  - `WORKSPACE_WRITABLE`: Remaining workspace files verified via canonical path normalization and Windows safety guards (`Win32PathSafetyGuard`).
-- **Pre-Write & TOCTOU Protection (`PreWriteContentGuard`, `ToctouCommitGuard`, `Win32FsGuard`):** Rejects writes containing private keys, credentials, or placeholder stubs (`// TODO`), and re-verifies file identities on Windows via `uaos-fs-guard.exe` S1–S4 atomic checks prior to swaps.
-- **Non-Shell Allowlisted Command Runner (`CommandPolicyValidator`, `ExecutableIntegrityVerifier`, `ProcessRunner`):** Blocks shells (`cmd`, `powershell`, `bash`, `node`, `python`, `curl`, etc.), pins binary paths and SHA-256 digests (`php.exe`, `composer.phar` on Windows, `git`), strips host environment secrets with explicit `COMPOSER_HOME` isolation for `composer`, and enforces Job-Object timeouts via `uaos-proc-launch.exe`.
-- **SSRF Defense (`SecureHttpClient`, `SsrfIpPinningGuard`):** Pins DNS resolution results, blocks loopback, link-local (`169.254.169.254`), and private RFC 1918 ranges by default, enforces header/body byte caps, and limits redirect hops.
-- **Offline Ed25519 Gate 4 & Replay Immunity (`Gate4Verifier`, `PinnedEd25519KeyProvider`, `PersistentNonceStore`):** Verifies detached Ed25519 signatures against `.agent-os/.secrets/public/trusted-keys.json` using canonical JSON (`CanonicalJsonCodec`) and consumes 128-bit nonces atomically in SQLite WAL. No private signing keys exist inside `UaosRuntimeContainer`.
-- **Tamper-Evident Audit & Crash Recovery (`JsonlAuditLogWriter`, `AuditChainVerifier`, `OutboxResultRecorder`, `AuditOutboxDispatcher`, `ResultAuditReconciler`):** Binds terminal execution results in a single SQLite transaction alongside an outbox entry dispatched to SHA-256 hash-chained `.jsonl` logs under `.agent-os/audit/runs/`. Any digest mismatch or un-audited terminal state transitions to terminal `HARD_LOCK`.
+<table>
+<tr>
+<td width="50%" valign="top">
+
+<h4>1. Tiered Path Confinement</h4>
+<p>Enforced by <code>PathValidator</code> &amp; <code>PathPolicyClassifier</code>:</p>
+<ul>
+  <li><strong><code>ABSOLUTE_DENY</code>:</strong> <code>.agent-os/.secrets</code>, <code>.agent-os/state</code>, <code>.agent-os/audit</code>, <code>.agent-os/governance</code>, <code>.agent-os/research</code>, <code>.git</code>, <code>vendor</code>, <code>node_modules</code>, <code>composer.lock</code>, <code>package-lock.json</code>, <code>yarn.lock</code>, <code>pnpm-lock.yaml</code>, <code>bun.lockb</code>.</li>
+  <li><strong><code>GATE4_FILE_SENSITIVE</code>:</strong> <code>.agent-os/config.json</code>, <code>.agent-os/config/*</code>, <code>.agent-os/project-profile.json</code>, <code>composer.json</code>, <code>routes/console.php</code>, <code>bootstrap/providers.php</code>, <code>config/*</code>, <code>database/migrations/*</code>, <code>app/Http/Middleware/*</code>.</li>
+  <li><strong><code>WORKSPACE_WRITABLE</code>:</strong> Remaining workspace files verified via canonical path normalization and Windows safety guards (<code>Win32PathSafetyGuard</code>).</li>
+</ul>
+
+</td>
+<td width="50%" valign="top">
+
+<h4>2. Pre-Write &amp; TOCTOU Protection</h4>
+<p>Enforced by <code>PreWriteContentGuard</code>, <code>ToctouCommitGuard</code> &amp; <code>Win32FsGuard</code>:</p>
+<p>Rejects writes containing private keys, credentials, or placeholder stubs (<code>// TODO</code>), and re-verifies file identities on Windows via <code>uaos-fs-guard.exe</code> S1–S4 atomic checks prior to swaps.</p>
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+<h4>3. Non-Shell Allowlisted Command Runner</h4>
+<p>Enforced by <code>CommandPolicyValidator</code>, <code>ExecutableIntegrityVerifier</code> &amp; <code>ProcessRunner</code>:</p>
+<p>Blocks shells (<code>cmd</code>, <code>powershell</code>, <code>bash</code>, <code>node</code>, <code>python</code>, <code>curl</code>, etc.), pins binary paths and SHA-256 digests (<code>php.exe</code>, <code>composer.phar</code> on Windows, <code>git</code>), strips host environment secrets with explicit <code>COMPOSER_HOME</code> isolation for <code>composer</code>, and enforces Job-Object timeouts via <code>uaos-proc-launch.exe</code>.</p>
+
+</td>
+<td width="50%" valign="top">
+
+<h4>4. SSRF Defense</h4>
+<p>Enforced by <code>SecureHttpClient</code> &amp; <code>SsrfIpPinningGuard</code>:</p>
+<p>Pins DNS resolution results, blocks loopback, link-local (<code>169.254.169.254</code>), and private RFC 1918 ranges by default, enforces header/body byte caps, and limits redirect hops.</p>
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+<h4>5. Offline Ed25519 Gate 4 &amp; Replay Immunity</h4>
+<p>Enforced by <code>Gate4Verifier</code>, <code>PinnedEd25519KeyProvider</code> &amp; <code>PersistentNonceStore</code>:</p>
+<p>Verifies detached Ed25519 signatures against <code>.agent-os/.secrets/public/trusted-keys.json</code> using canonical JSON (<code>CanonicalJsonCodec</code>) and consumes 128-bit nonces atomically in SQLite WAL. No private signing keys exist inside <code>UaosRuntimeContainer</code>.</p>
+
+</td>
+<td width="50%" valign="top">
+
+<h4>6. Tamper-Evident Audit &amp; Crash Recovery</h4>
+<p>Enforced by <code>JsonlAuditLogWriter</code>, <code>AuditChainVerifier</code>, <code>OutboxResultRecorder</code>, <code>AuditOutboxDispatcher</code> &amp; <code>ResultAuditReconciler</code>:</p>
+<p>Binds terminal execution results in a single SQLite transaction alongside an outbox entry dispatched to SHA-256 hash-chained <code>.jsonl</code> logs under <code>.agent-os/audit/runs/</code>. Any digest mismatch or un-audited terminal state transitions to terminal <code>HARD_LOCK</code>.</p>
+
+</td>
+</tr>
+</table>
+
+<p align="right"><sub><a href="#top">↑ Back to top</a></sub></p>
 
 ---
 
@@ -306,7 +435,7 @@ Composer installs **6 CLI executables** declared in [`composer.json`](composer.j
 
 ### `bin/agent-os` Subcommands
 
-Verified directly from [`CliKernel.php`](src/Runtime/Cli/CliKernel.php) and `src/Runtime/Cli/Handlers/*`:
+Verified directly from [`CliKernel.php`](src/Runtime/Cli/CliKernel.php) and `src/Runtime/Cli/Handlers/*` (`Exit Codes`: <kbd>0 Verified</kbd> · <kbd>1 Error</kbd> · <kbd>2 Blocked / Hard Lock</kbd> · <kbd>3 Awaiting Gate 4</kbd>):
 
 | Command | Supported Options / Arguments | Exit Codes | Behavior |
 | :--- | :--- | :---: | :--- |
@@ -317,9 +446,11 @@ Verified directly from [`CliKernel.php`](src/Runtime/Cli/CliKernel.php) and `src
 | `doctor` | `--root=`, `--role=` (`cli\|runner\|audit`), `--json` | `0`, `1` | Runs platform, PHP extension, Win32 binary, storage/key integrity, ACL, and dev-only isolation diagnostics. |
 | `audit:verify` | `<runId>` or `--run=`, `--anchor-receipt=`, `--root=` | `0`, `1` | Verifies `.jsonl` SHA-256 hash chain continuity and optional Ed25519 checkpoint receipt. |
 | `gate4:verify` | `<token>` or `--token=`, `--task=`, `--operation=`, `--stage=`, `--root=` | `0`, `1` | Cryptographically validates an Ed25519 Gate 4 clearance token against project, task, stage, and nonce store. |
-| `run` | `--task=`, `--prompt=`, `--agent=`, `--stage=`, `--run=`, `--verify=`, `--mutating`, `--requires-gate4`, `--requires-gate5`, `--gate4-token=`, `--root=` | `0` (verified), `1` (error), `2` (blocked/locked), `3` (awaiting Gate 4) | Executes governed lifecycle workflows via `Orchestrator`. |
+| `run` | `--task=`, `--prompt=`, `--agent=`, `--stage=`, `--run=`, `--verify=`, `--mutating`, `--requires-gate4`, `--requires-gate5`, `--gate4-token=`, `--root=` | `0`, `1`, `2`, `3` | Executes governed lifecycle workflows via `Orchestrator` (`0` verified, `1` error, `2` blocked/locked, `3` awaiting Gate 4). |
 | `mcp:serve` | `--root=` | `0`, `1` | Launches the governed JSON-RPC 2.0 MCP server on `stdin`/`stdout`. |
 | `--version` / `-v` | — | `0` | Displays `Universal Agent Operating System (UAOS) v2.0.0` (CLI constant). |
+
+<p align="right"><sub><a href="#top">↑ Back to top</a></sub></p>
 
 ---
 
@@ -327,8 +458,40 @@ Verified directly from [`CliKernel.php`](src/Runtime/Cli/CliKernel.php) and `src
 
 UAOS implements both an **MCP Server** (`src/Mcp/McpServer.php`) and a governed **MCP Client / Proxy** (`src/Mcp/McpClient.php`, `src/Mcp/GovernedMcpProxy.php`, `src/Mcp/StreamableHttpTransport.php`):
 
-- **STDIO Server (`bin/agent-os mcp:serve --root=<project>`):** Speaks line-delimited JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`) with zero LLM dependencies and exposes `uaos_read_file` and `uaos_write_file` routed strictly through `AuthorityPolicyValidator` and `ToolGateway` (`PathValidator`, `PreWriteContentGuard`, `Gate4Verifier`).
-- **Streamable HTTP Client & Transport (`StreamableHttpTransport`):** Validates remote HTTPS/allowlisted endpoints with `SecureHttpClient` SSRF IP-pinning, bounded SSE header/body collectors (`HttpTransportStreamReader`), and fail-closed `GovernedMcpProxy` permission & secret scanning before dispatch.
+```mermaid
+sequenceDiagram
+    participant IDE as IDE / MCP Host Client
+    participant MCP as McpServer / GovernedMcpProxy
+    participant PDP as AuthorityPolicyValidator
+    participant GW as ToolGateway (PathValidator + PreWrite + Gate4)
+    participant WS as Host Workspace & Audit Outbox
+
+    IDE->>MCP: JSON-RPC 2.0 (initialize / tools/list)
+    MCP-->>IDE: Capabilities + uaos_read_file, uaos_write_file
+    IDE->>MCP: tools/call (agent_id, path, optional Gate4)
+    MCP->>PDP: Authorize agent tool access
+    PDP-->>MCP: Allow / Default-Deny
+    MCP->>GW: Enforce PathPolicyClassifier + PreWriteContentGuard
+    GW->>WS: Confined I/O + Win32FsGuard + Audit Chain Event
+    WS-->>IDE: Verified JSON-RPC Result / Fail-Closed Error
+```
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+<h4>STDIO Server (<code>bin/agent-os mcp:serve --root=&lt;project&gt;</code>)</h4>
+<p>Speaks line-delimited JSON-RPC 2.0 (<code>initialize</code>, <code>tools/list</code>, <code>tools/call</code>) with zero LLM dependencies and exposes <code>uaos_read_file</code> and <code>uaos_write_file</code> routed strictly through <code>AuthorityPolicyValidator</code> and <code>ToolGateway</code> (<code>PathValidator</code>, <code>PreWriteContentGuard</code>, <code>Gate4Verifier</code>).</p>
+
+</td>
+<td width="50%" valign="top">
+
+<h4>Streamable HTTP Client &amp; Transport (<code>StreamableHttpTransport</code>)</h4>
+<p>Validates remote HTTPS/allowlisted endpoints with <code>SecureHttpClient</code> SSRF IP-pinning, bounded SSE header/body collectors (<code>HttpTransportStreamReader</code>), and fail-closed <code>GovernedMcpProxy</code> permission &amp; secret scanning before dispatch.</p>
+
+</td>
+</tr>
+</table>
 
 **Example STDIO Session (`mcp:serve`):**
 
@@ -338,6 +501,8 @@ UAOS implements both an **MCP Server** (`src/Mcp/McpServer.php`) and a governed 
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"uaos_read_file","arguments":{"agent_id":"ORCH-001","path":"composer.json"}}}
 ```
 
+<p align="right"><sub><a href="#top">↑ Back to top</a></sub></p>
+
 ---
 
 ## 9. No-LLM Operating Mode & Optional Future LLM Integration
@@ -345,52 +510,96 @@ UAOS implements both an **MCP Server** (`src/Mcp/McpServer.php`) and a governed 
 > [!TIP]
 > You do **not** need OpenAI, Anthropic, Gemini, or any API key to operate UAOS. All core governance, diagnostics, research verification, audit verification, STDIO MCP serving, and non-mutating Stage `1–9` runs work natively out of the box.
 
-### No-LLM Operating Mode (Default, Active Out of the Box)
+<table>
+<tr>
+<td width="50%" valign="top">
 
-When no `llm` section exists in `.agent-os/config.json` and no `llm_endpoint` option is passed to `UaosRuntimeFactory`:
+<h4>No-LLM Operating Mode (Default, Active Out of the Box)</h4>
+<p>When no <code>llm</code> section exists in <code>.agent-os/config.json</code> and no <code>llm_endpoint</code> option is passed to <code>UaosRuntimeFactory</code>:</p>
+<ul>
+  <li><strong>Zero LLM Classes Instantiated:</strong> <code>LlmProviderInterface</code>, <code>AgentExecutorInterface</code>, and <code>LlmEndpointConfig</code> are <strong>not</strong> registered in <code>UaosRuntimeContainer</code> (<code>$container-&gt;has(LlmProviderInterface::class) === false</code>).</li>
+  <li><strong>Operational Workflows:</strong> Workspace initialization, stack profiling, diagnostics (<code>doctor</code>), research dossier indexing (<code>research:reindex</code>), audit verification (<code>audit:verify</code>), Gate 4 signature checks (<code>gate4:verify</code>), STDIO MCP file access (<code>mcp:serve</code>), and non-mutating Stage <code>1–9</code> orchestrated runs (<code>bin/agent-os run</code>) execute end-to-end with real <code>VerificationRunner</code> checks and hash-chained SQLite/JSONL audit records without an API key or external AI service.</li>
+</ul>
 
-- **Zero LLM Classes Instantiated:** `LlmProviderInterface`, `AgentExecutorInterface`, and `LlmEndpointConfig` are **not** registered in `UaosRuntimeContainer` (`$container->has(LlmProviderInterface::class) === false`).
-- **Operational Workflows:** Workspace initialization, stack profiling, diagnostics (`doctor`), research dossier indexing (`research:reindex`), audit verification (`audit:verify`), Gate 4 signature checks (`gate4:verify`), STDIO MCP file access (`mcp:serve`), and non-mutating Stage `1–9` orchestrated runs (`bin/agent-os run`) execute end-to-end with real `VerificationRunner` checks and hash-chained SQLite/JSONL audit records without an API key or external AI service.
+</td>
+<td width="50%" valign="top">
 
-### Optional Future LLM Extensibility (Configuration-Driven)
+<h4>Optional Future LLM Extensibility (Configuration-Driven)</h4>
+<p>UAOS retains full modularity to enable multi-turn model reasoning (<code>AgentExecutor</code> → <code>HttpLlmProvider</code>) later with zero core code changes:</p>
+<ul>
+  <li><strong>Supported Driver Adapters (<code>src/Llm/Adapters/</code>):</strong>
+    <ul>
+      <li><code>OpenAiCompatibleAdapter</code> (<code>openai</code> — Bearer authorization header)</li>
+      <li><code>AnthropicAdapter</code> (<code>anthropic</code> — <code>x-api-key</code> + <code>anthropic-version</code>)</li>
+      <li><code>GeminiAdapter</code> (<code>gemini</code> — <code>x-goog-api-key</code> header; API keys never placed in query URLs)</li>
+    </ul>
+  </li>
+  <li><strong>Strict Out-of-Workspace Key Storage (<code>LlmCredentialLoader</code>):</strong> Credentials must reside strictly outside the workspace in <code>ProgramData</code> (<code>&lt;ProgramDataBaseDir&gt;/&lt;project_hash&gt;/secrets/runner/llm.key</code>). Attempting to load keys from <code>.agent-os/</code> or <code>.env*</code>, or from <code>dev_submitter</code> / web roles, throws <code>LlmConfigurationException</code>.</li>
+</ul>
 
-UAOS retains full modularity to enable multi-turn model reasoning (`AgentExecutor` -> `HttpLlmProvider`) later with zero core code changes:
+</td>
+</tr>
+</table>
 
-- **Supported Driver Adapters (`src/Llm/Adapters/`):**
-  - `OpenAiCompatibleAdapter` (`openai` — Bearer authorization header)
-  - `AnthropicAdapter` (`anthropic` — `x-api-key` + `anthropic-version`)
-  - `GeminiAdapter` (`gemini` — `x-goog-api-key` header; API keys never placed in query URLs)
-- **Strict Out-of-Workspace Key Storage (`LlmCredentialLoader`):** Credentials must reside strictly outside the workspace in `ProgramData` (`<ProgramDataBaseDir>/<project_hash>/secrets/runner/llm.key`). Attempting to load keys from `.agent-os/` or `.env*`, or from `dev_submitter` / web roles, throws `LlmConfigurationException`.
-- **Enabling Later via `.agent-os/config.json` (Optional — Not Active by Default):**
-  ```json
-  {
-    "llm": {
-      "driver": "openai",
-      "endpoint_url": "https://api.example.invalid/v1/chat/completions",
-      "allowed_models": {
-        "model-id": {
-          "context_window": 128000,
-          "input_cost_per_million_microusd": 150000,
-          "output_cost_per_million_microusd": 600000
-        }
-      },
-      "request_timeout_ms": 60000,
-      "max_retries": 3
-    }
+**Enabling Later via `.agent-os/config.json` (Optional — Not Active by Default):**
+
+```json
+{
+  "llm": {
+    "driver": "openai",
+    "endpoint_url": "https://api.example.invalid/v1/chat/completions",
+    "allowed_models": {
+      "model-id": {
+        "context_window": 128000,
+        "input_cost_per_million_microusd": 150000,
+        "output_cost_per_million_microusd": 600000
+      }
+    },
+    "request_timeout_ms": 60000,
+    "max_retries": 3
   }
-  ```
-  When configured, `ResearchRegistrar` wires `SecureHttpClient`, `LlmCredentialLoader`, and `HttpLlmProvider`, and `ExecutionRegistrar` binds `AgentExecutor`, subject to `LlmUsageBudgetGuard` and pre-model `AuthorityPolicyValidator` checks.
+}
+```
+
+When configured, `ResearchRegistrar` wires `SecureHttpClient`, `LlmCredentialLoader`, and `HttpLlmProvider`, and `ExecutionRegistrar` binds `AgentExecutor`, subject to `LlmUsageBudgetGuard` and pre-model `AuthorityPolicyValidator` checks.
+
+<p align="right"><sub><a href="#top">↑ Back to top</a></sub></p>
 
 ---
 
 ## 10. Platform Requirements, Windows Helpers & Laravel Compatibility
 
-### PHP & Extension Requirements (`composer.json`)
+<table>
+<tr>
+<td width="50%" valign="top">
 
-- **PHP:** `>= 8.2.0` (`64-bit` x64 enforced at boot by `UaosRuntimeFactory` & `PlatformGuard`; `8.2` & `8.3` verified in CI matrix)
-- **Required Extensions:** `ext-json`, `ext-hash`, `ext-mbstring`, `ext-sodium`, `ext-pdo_sqlite`, `ext-intl`, `ext-curl`
-- **Primary Validated OS:** Windows `x64` (`windows-latest` / native Laragon PHP)
-- **Deferred Platform Support:** Clean-room Linux & Docker Gate 6 container testing (`verification/ci/production-independence-smoke.yml`) are deferred and not claimed complete.
+<h4>PHP &amp; Extension Requirements (<code>composer.json</code>)</h4>
+<ul>
+  <li><strong>PHP:</strong> <code>&gt;= 8.2.0</code> (<code>64-bit</code> x64 enforced at boot by <code>UaosRuntimeFactory</code> &amp; <code>PlatformGuard</code>; <code>8.2</code> &amp; <code>8.3</code> verified in CI matrix)</li>
+  <li><strong>Required Extensions:</strong> <code>ext-json</code>, <code>ext-hash</code>, <code>ext-mbstring</code>, <code>ext-sodium</code>, <code>ext-pdo_sqlite</code>, <code>ext-intl</code>, <code>ext-curl</code></li>
+  <li><strong>Primary Validated OS:</strong> Windows <code>x64</code> (<code>windows-latest</code> / native Laragon PHP)</li>
+  <li><strong>Deferred Platform Support:</strong> Clean-room Linux &amp; Docker Gate 6 container testing (<code>verification/ci/production-independence-smoke.yml</code>) are deferred and not claimed complete.</li>
+</ul>
+
+</td>
+<td width="50%" valign="top">
+
+<h4>Laravel Integration Compatibility (Strictly Dev-Only)</h4>
+<ul>
+  <li><strong>Composer Constraint:</strong> <code>laravel/framework</code> is declared strictly in <code>"suggest"</code> (<code>^11.0 || ^12.0 || ^13.0</code>) with <code>"conflict": { "laravel/framework": "&lt;11.0 || &gt;=14.0" }</code>. UAOS runs cleanly <strong>without</strong> Laravel installed.</li>
+  <li><strong>Zero Production Runtime Coupling:</strong>
+    <ul>
+      <li><code>UniversalAgentOSServiceProvider</code> registers no bindings or commands during HTTP requests or when <code>app()-&gt;isProduction()</code> / <code>app()-&gt;environment('production')</code> is true (<code>DevConsoleRegistrar</code>).</li>
+      <li>Artisan wrappers in <code>src/Laravel/Commands/</code> (<code>agent-os:init</code>, <code>agent-os:profile:discover</code>, <code>agent-os:run</code>, <code>agent-os:gate4:verify</code>, <code>agent-os:doctor</code>, <code>agent-os:audit:verify</code>, <code>agent-os:research:reindex</code>) delegate directly to pure-PHP handlers via <code>BaseArtisanCommand</code>.</li>
+      <li>Release deployment exclusions (<code>.gitattributes</code> and <a href="resources/deploy/production-exclude.txt"><code>resources/deploy/production-exclude.txt</code></a>) ensure <code>.agent-os/</code>, <code>.agents/</code>, <code>AGENTS.md</code>, <code>CLAUDE.md</code>, <code>*.sqlite*</code>, and <code>bin/win32/*.exe</code> are omitted from host production artifacts.</li>
+    </ul>
+  </li>
+  <li><strong>Built-In IDE / Platform Adapters (<code>AdapterRegistry</code>):</strong> <code>cli</code>, <code>antigravity</code>, <code>cursor</code>, <code>windsurf</code>, <code>vscode</code>, <code>cline</code>, <code>jetbrains</code>.</li>
+</ul>
+
+</td>
+</tr>
+</table>
 
 > [!NOTE]
 > Full Linux runtime daemons and Docker Gate 6 container execution remain deferred outside native Windows `x64`; packaging exclusion recipes (`verification/ci/production-independence-smoke.yml`, `production-exclude.txt`) are maintained alongside Windows CI verification.
@@ -403,18 +612,28 @@ UAOS retains full modularity to enable multi-turn model reasoning (`AgentExecuto
 | `bin/win32/uaos-fs-guard.exe` | `fs-guard/*.cs` | NTFS atomic S1–S4 TOCTOU file identity inspection & replacement |
 | `bin/win32/uaos-win32-pipe.exe` | `pipe/*.cs` | Named Pipe IPC host enforcing Windows caller SID allowlists |
 
-### Laravel Integration Compatibility (Strictly Dev-Only)
-
-- **Composer Constraint:** `laravel/framework` is declared strictly in `"suggest"` (`^11.0 || ^12.0 || ^13.0`) with `"conflict": { "laravel/framework": "<11.0 || >=14.0" }`. UAOS runs cleanly **without** Laravel installed.
-- **Zero Production Runtime Coupling:**
-  - `UniversalAgentOSServiceProvider` registers no bindings or commands during HTTP requests or when `app()->isProduction()` / `app()->environment('production')` is true (`DevConsoleRegistrar`).
-  - Artisan wrappers in `src/Laravel/Commands/` (`agent-os:init`, `agent-os:profile:discover`, `agent-os:run`, `agent-os:gate4:verify`, `agent-os:doctor`, `agent-os:audit:verify`, `agent-os:research:reindex`) delegate directly to pure-PHP handlers via `BaseArtisanCommand`.
-  - Release deployment exclusions (`.gitattributes` and [`resources/deploy/production-exclude.txt`](resources/deploy/production-exclude.txt)) ensure `.agent-os/`, `.agents/`, `AGENTS.md`, `CLAUDE.md`, `*.sqlite*`, and `bin/win32/*.exe` are omitted from host production artifacts.
-- **Built-In IDE / Platform Adapters (`AdapterRegistry`):** `cli`, `antigravity`, `cursor`, `windsurf`, `vscode`, `cline`, `jetbrains`.
+<p align="right"><sub><a href="#top">↑ Back to top</a></sub></p>
 
 ---
 
 ## 11. Installation, Configuration & Quick Start
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+<h4>Option A — Standalone UAOS Workspace / CLI</h4>
+<p>Clone directly from GitHub, install Composer dependencies, and run diagnostics with zero framework coupling.</p>
+
+</td>
+<td width="50%" valign="top">
+
+<h4>Option B — Integrating into a Laravel Application</h4>
+<p>Require strictly via <code>--dev</code>, initialize <code>.agent-os/</code>, discover project metadata safely, and omit in production builds with <code>--no-dev</code>.</p>
+
+</td>
+</tr>
+</table>
 
 ### Standalone UAOS Workspace / CLI Installation
 
@@ -461,9 +680,20 @@ Running `php bin/agent-os init` initializes `.agent-os/` inside the target proje
 
 </details>
 
+<p align="right"><sub><a href="#top">↑ Back to top</a></sub></p>
+
 ---
 
 ## 12. Common Operational Workflows
+
+<p>
+  <kbd>1. Init &amp; Profile</kbd> &nbsp;→&nbsp;
+  <kbd>2. Doctor</kbd> &nbsp;→&nbsp;
+  <kbd>3–4. Stage 1–9 No-LLM Run &amp; Verify</kbd> &nbsp;→&nbsp;
+  <kbd>5. Stage 10+ Gate 4</kbd> &nbsp;→&nbsp;
+  <kbd>6. Audit &amp; Token Verify</kbd> &nbsp;→&nbsp;
+  <kbd>7–8. MCP Serve &amp; Reindex</kbd>
+</p>
 
 ```powershell
 # 1. Initialize workspace and profile stack (No LLM needed)
@@ -495,9 +725,32 @@ php bin/agent-os mcp:serve --root=C:\path\to\project
 php bin/agent-os research:reindex --root=C:\path\to\project
 ```
 
+<p align="right"><sub><a href="#top">↑ Back to top</a></sub></p>
+
 ---
 
 ## 13. Verification and Quality Assurance
+
+<table>
+<tr>
+<td width="25%" align="center" valign="top">
+  <h3>5,678 / 5,678</h3>
+  <sub>Local Test Suite Assertions Passed (<code>0</code> failed, <code>0</code> skipped)</sub>
+</td>
+<td width="25%" align="center" valign="top">
+  <h3>5,677 / 5,677</h3>
+  <sub>GitHub Actions CI Matrix (<code>PHP 8.2</code> &amp; <code>PHP 8.3</code>)</sub>
+</td>
+<td width="25%" align="center" valign="top">
+  <h3>0 Violations</h3>
+  <sub>150-Line Physical Ceiling (<code>OVER_150_ALL=0</code>)</sub>
+</td>
+<td width="25%" align="center" valign="top">
+  <h3>Zero-Skip Policy</h3>
+  <sub><code>SKIPPED_CHECKS_FORBIDDEN</code> &amp; <code>ZERO_ASSERTIONS_REJECTED</code></sub>
+</td>
+</tr>
+</table>
 
 UAOS ships a comprehensive automated test harness covering unit, integration, security/adversarial, MCP, adapter parity, outbox crash recovery, SSRF, TOCTOU, and end-to-end CLI/runtime checks:
 
@@ -511,6 +764,8 @@ php tests/run-all-tests.php
 - **Zero-Skip Policy (`VerificationOutputParser`):** Rejects skipped/incomplete checks (`SKIPPED_CHECKS_FORBIDDEN`) and zero-assertion suite outputs (`ZERO_ASSERTIONS_REJECTED`) on behavioral/security suites.
 - **Line Ceiling Check (`src/`, `bin/`, `verification/`):** `OVER_150_ALL=0` (every executable PHP file adheres to `<= 150` physical lines).
 - **CI Workflow ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)):** Active and passing on `windows-latest` (`PHP 8.2`, `PHP 8.3`) with isolated runner temp/ACL hardening and real `laravel/framework` fixture validation (`5,677 / 5,677` CI assertions passed), covering strict Composer validation, PHP lint, 150-line check, full test suite, and `.gitattributes` release archive hygiene verification.
+
+<p align="right"><sub><a href="#top">↑ Back to top</a></sub></p>
 
 ---
 
@@ -562,17 +817,53 @@ astrova-uaos/
 
 ### Detailed Documentation Links
 
-- [Master Documentation Index](docs/DOCUMENTATION-INDEX.md) & [Documentation Portal](docs/README.md)
-- [Architecture Overview](docs/02-architecture/architecture-overview.md) & [Core Systems Catalog](docs/03-core-systems/system-catalog.md)
-- [Security Overview](docs/08-security/security-overview.md) & [File Size Governance](resources/governance/FILE-SIZE-GOVERNANCE.md)
-- [Canonical Changelog](docs/12-release-management/changelog.md) & [Versioning Policy](docs/12-release-management/versioning-policy.md)
+<table>
+<tr>
+<td width="50%" valign="top">
+  <strong>Documentation Navigation</strong><br/>
+  <a href="docs/DOCUMENTATION-INDEX.md">Master Documentation Index</a> &nbsp;•&nbsp; <a href="docs/README.md">Documentation Portal</a>
+</td>
+<td width="50%" valign="top">
+  <strong>Architecture &amp; Core Systems</strong><br/>
+  <a href="docs/02-architecture/architecture-overview.md">Architecture Overview</a> &nbsp;•&nbsp; <a href="docs/03-core-systems/system-catalog.md">Core Systems Catalog</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+  <strong>Security &amp; Governance</strong><br/>
+  <a href="docs/08-security/security-overview.md">Security Overview</a> &nbsp;•&nbsp; <a href="resources/governance/FILE-SIZE-GOVERNANCE.md">File Size Governance</a>
+</td>
+<td width="50%" valign="top">
+  <strong>Releases &amp; Versioning</strong><br/>
+  <a href="docs/12-release-management/changelog.md">Canonical Changelog</a> &nbsp;•&nbsp; <a href="docs/12-release-management/versioning-policy.md">Versioning Policy</a>
+</td>
+</tr>
+</table>
+
+<p align="right"><sub><a href="#top">↑ Back to top</a></sub></p>
 
 ---
 
 ## 15. Development Guidelines, Contributions & Security
 
-- **Contributions:** Review [CONTRIBUTING.md](CONTRIBUTING.md) and abide by the [Code of Conduct](CODE_OF_CONDUCT.md). All PRs must follow Conventional Commits, preserve the 150-line rule, keep `.agent-os/` artifacts uncommitted, and pass `php tests/run-all-tests.php` + `.github/pull_request_template.md`.
-- **Security Vulnerabilities:** Do **not** disclose vulnerabilities publicly. Report privately via [GitHub Security Advisories](https://github.com/astrova-eg/astrova-uaos/security/advisories/new) or the private Astrova contacts in [SECURITY.md](SECURITY.md).
+<table>
+<tr>
+<td width="50%" valign="top">
+
+<h4>Contributions</h4>
+<p>Review <a href="CONTRIBUTING.md"><code>CONTRIBUTING.md</code></a> and abide by the <a href="CODE_OF_CONDUCT.md">Code of Conduct</a>. All PRs must follow Conventional Commits, preserve the 150-line rule, keep <code>.agent-os/</code> artifacts uncommitted, and pass <code>php tests/run-all-tests.php</code> + <code>.github/pull_request_template.md</code>.</p>
+
+</td>
+<td width="50%" valign="top">
+
+<h4>Security Vulnerabilities</h4>
+<p>Do <strong>not</strong> disclose vulnerabilities publicly. Report privately via <a href="https://github.com/astrova-eg/astrova-uaos/security/advisories/new">GitHub Security Advisories</a> or the private Astrova contacts in <a href="SECURITY.md"><code>SECURITY.md</code></a>.</p>
+
+</td>
+</tr>
+</table>
+
+<p align="right"><sub><a href="#top">↑ Back to top</a></sub></p>
 
 ---
 
@@ -580,24 +871,61 @@ astrova-uaos/
 
 UAOS strictly follows **Semantic Versioning 2.0.0** ([`resources/governance/VERSIONING-POLICY.md`](resources/governance/VERSIONING-POLICY.md), [`docs/12-release-management/versioning-policy.md`](docs/12-release-management/versioning-policy.md)). Git release tags are the authoritative package version (`composer.json` omits a root `version` key per Composer/Packagist convention).
 
-- **Current Target Release (`v3.0.0`):** Completes all 36 Phase 1 remediation tasks across 8 waves, introduces No-LLM operational readiness, scopes Stage `1–9` vs Stage `10+`/mutating Gate 4–5 controls, enforces `ext-sodium`/`ext-pdo_sqlite`/`ext-intl`/`ext-curl`, removes legacy `LocalTestMcpServer` & runtime `class_alias` polyfills, and includes [`docs/12-release-management/changelog.md`](docs/12-release-management/changelog.md#L7).
-- **Preserved Historical Baseline (`v2.0.0`):** Retains historical tag `v2.0.0` and `[2.0.0]` changelog entry untouched.
-- **Planned / Future Extensibility:**
-  - Enabling live LLM inference on top of `HttpLlmProvider` / `AgentExecutor` through configuration + `ProgramData` `llm.key`
-  - Completing clean-room Linux and Docker Gate 6 CI validation and cross-platform non-Windows daemon runners
+<table>
+<tr>
+<td width="33%" valign="top">
+
+<h4>Preserved Baseline (<code>v2.0.0</code>)</h4>
+<p>Retains historical tag <code>v2.0.0</code> and <code>[2.0.0]</code> changelog entry untouched.</p>
+
+</td>
+<td width="33%" valign="top">
+
+<h4>Current Target Release (<code>v3.0.0</code>)</h4>
+<p>Completes all 36 Phase 1 remediation tasks across 8 waves, introduces No-LLM operational readiness, scopes Stage <code>1–9</code> vs Stage <code>10+</code>/mutating Gate 4–5 controls, enforces <code>ext-sodium</code>/<code>ext-pdo_sqlite</code>/<code>ext-intl</code>/<code>ext-curl</code>, removes legacy <code>LocalTestMcpServer</code> &amp; runtime <code>class_alias</code> polyfills, and includes <a href="docs/12-release-management/changelog.md#L7"><code>docs/12-release-management/changelog.md</code></a>.</p>
+
+</td>
+<td width="33%" valign="top">
+
+<h4>Planned / Future Extensibility</h4>
+<ul>
+  <li>Enabling live LLM inference on top of <code>HttpLlmProvider</code> / <code>AgentExecutor</code> through configuration + <code>ProgramData</code> <code>llm.key</code></li>
+  <li>Completing clean-room Linux and Docker Gate 6 CI validation and cross-platform non-Windows daemon runners</li>
+</ul>
+
+</td>
+</tr>
+</table>
+
+<p align="right"><sub><a href="#top">↑ Back to top</a></sub></p>
 
 ---
 
 ## 17. License & Official Astrova Contact
 
-- **License:** Released under the [MIT License](LICENSE).
-- **Publisher:** **Astrova**
-- **Website:** [https://www.astrova.online](https://www.astrova.online)
-- **Developer & Security Email:** [dev@astrova.online](mailto:dev@astrova.online)
-- **WhatsApp:** [+20 106 735 7431](https://wa.me/201067357431)
+<table>
+<tr>
+<td width="25%" valign="top" align="center">
+  <strong>License</strong><br/><br/>
+  Released under the<br/><a href="LICENSE"><strong>MIT License</strong></a>
+</td>
+<td width="25%" valign="top" align="center">
+  <strong>Publisher Website</strong><br/><br/>
+  <strong>Astrova</strong><br/><a href="https://www.astrova.online">https://www.astrova.online</a>
+</td>
+<td width="25%" valign="top" align="center">
+  <strong>Developer &amp; Security Email</strong><br/><br/>
+  <a href="mailto:dev@astrova.online">dev@astrova.online</a>
+</td>
+<td width="25%" valign="top" align="center">
+  <strong>WhatsApp Support</strong><br/><br/>
+  <a href="https://wa.me/201067357431">+20 106 735 7431</a>
+</td>
+</tr>
+</table>
 
 ---
 
 <div align="center">
-  <sub>Built &amp; governed with deterministic engineering discipline by <a href="https://www.astrova.online"><strong>Astrova</strong></a> &nbsp;•&nbsp; Universal Agent Operating System (UAOS) &nbsp;•&nbsp; MIT License</sub>
+  <sub>Built &amp; governed with deterministic engineering discipline by <a href="https://www.astrova.online"><strong>Astrova</strong></a> &nbsp;•&nbsp; Universal Agent Operating System (UAOS) &nbsp;•&nbsp; MIT License &nbsp;•&nbsp; <a href="#top">↑ Back to top</a></sub>
 </div>
