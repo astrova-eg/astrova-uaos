@@ -1,0 +1,24 @@
+name: Feature Request
+description: Propose an enhancement, adapter, CLI command, or documentation improvement for UAOS.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Concise description of the proposed capability or enhancement.
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem & Motivation
+      description: Why is this needed, and which workflow or integration does it improve?
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: Proposed Architecture / Constraints
+      description: Outline how it preserves path confinement, dev-only isolation, the 150-line file limit, and Gate 4/5 governance.

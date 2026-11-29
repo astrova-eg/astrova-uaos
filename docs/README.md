@@ -1,10 +1,10 @@
 # Universal Core Documentation
 
-**Project:** Universal Core  
-**Classification:** Enterprise Engineering Documentation  
-**Version:** 2.0.0  
-**Status:** [Active Reference]  
-**Technical Standards Ref:** [SKILL-DOC-001](../.agents/skills/documentation-standards.md), [SKILL-GIT-001](../.agents/skills/git-change-management-standards.md)  
+- **Project:** Universal Agent Operating System (UAOS)
+- **Classification:** Enterprise Engineering Documentation
+- **Version:** 3.0.0
+- **Status:** [Active Reference]
+- **Technical Standards Ref:** [SKILL-DOC-001](../resources/skills/documentation-standards.md), [SKILL-GIT-001](../resources/skills/git-change-management-standards.md)
 
 ---
 

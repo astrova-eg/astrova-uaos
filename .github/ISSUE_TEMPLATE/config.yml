@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Reporting
+    url: https://github.com/astrova-eg/astrova-uaos/security/advisories/new
+    about: Privately report security vulnerabilities (do not file public security issues).
+  - name: Astrova Website & Direct Support
+    url: https://www.astrova.online
+    about: Official UAOS publisher website, engineering inquiries (dev@astrova.online).

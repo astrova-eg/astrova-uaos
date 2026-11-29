@@ -1,0 +1,39 @@
+name: Bug Report
+description: Report a reproducible runtime, CLI, governance, or packaging bug in UAOS.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a UAOS issue. For **security vulnerabilities**, please use [Private Vulnerability Reporting](https://github.com/astrova-eg/astrova-uaos/security/advisories/new) instead of opening a public issue.
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clear summary of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction Steps & Command
+      description: Exact `bin/agent-os` or PHP snippet and minimal workspace context needed to reproduce.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      value: |
+        - UAOS Version / Commit:
+        - PHP Version (`php -v`):
+        - OS / Shell:
+        - Mode (No-LLM CLI / Future-LLM / Laravel Console Adapter):
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Actual Output / Logs
+      render: text

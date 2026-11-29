@@ -7,14 +7,13 @@ on:
     branches: [ main ]
 
 jobs:
-  test-suite:
-    name: PHP ${{ matrix.php }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+  windows-runtime-suite:
+    name: Windows x64 PHP ${{ matrix.php }}
+    runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        php: ['8.2', '8.3']
+        php: [ '8.2', '8.3' ]
 
     steps:
       - name: Checkout Repository
@@ -24,14 +23,61 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: mbstring, json, hash, pdo_sqlite, curl
+          extensions: json, hash, mbstring, sodium, pdo_sqlite, intl, curl
           coverage: none
 
-      - name: Validate composer.json
-        run: composer validate
+      - name: Validate composer.json (Strict)
+        run: composer validate --strict --no-interaction
 
       - name: Install Composer Dependencies
         run: composer install --prefer-dist --no-progress --no-interaction
 
-      - name: Execute Full UAOS Automated Test Runner (1219 Assertions)
+      - name: PHP Syntax Lint (src, bin, tests)
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Recurse -Path src, tests -Filter "*.php"
+          $bins = Get-ChildItem -Path bin -File | Where-Object { $_.Extension -eq "" }
+          foreach ($f in @($files) + @($bins)) {
+            php -l $f.FullName | Out-Null
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Write-Output "Linted $($files.Count + $bins.Count) files with 0 syntax errors."
+
+      - name: Enforce 150-Line Physical Ceiling (src, bin, verification)
+        shell: pwsh
+        run: |
+          $over = @()
+          Get-ChildItem -Recurse -Path src, bin, verification -Filter "*.php" | ForEach-Object {
+            $lines = (Get-Content $_.FullName).Count
+            if ($lines -gt 150) { $over += "$($_.FullName):$lines" }
+          }
+          Write-Output "OVER_150_ALL=$($over.Count)"
+          if ($over.Count -gt 0) {
+            $over | Write-Output
+            exit 1
+          }
+
+      - name: Run Full UAOS Automated Test Suite (5,678 Assertions Baseline)
         run: php tests/run-all-tests.php
+
+      - name: Verify Git Release Archive Exclusions (.gitattributes)
+        shell: pwsh
+        run: |
+          git archive --format=zip --output="$env:RUNNER_TEMP\uaos-dist-check.zip" HEAD
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead("$env:RUNNER_TEMP\uaos-dist-check.zip")
+          $entries = $zip.Entries | ForEach-Object { $_.FullName }
+          $zip.Dispose()
+          foreach ($excluded in @("tests/", "verification/", "scripts/", "docs/", ".agent-os/", ".agents/", "AGENTS.md", "CLAUDE.md")) {
+            if ($entries | Where-Object { $_ -like "$excluded*" }) {
+              Write-Error "Unexpected excluded path in release archive: $excluded"
+              exit 1
+            }
+          }
+          foreach ($required in @("src/", "bin/agent-os", "bin/win32/uaos-proc-launch.exe", "resources/", "composer.json", "LICENSE")) {
+            if (-not ($entries | Where-Object { $_ -like "$required*" })) {
+              Write-Error "Missing required distribution asset in release archive: $required"
+              exit 1
+            }
+          }
+          Write-Output "Release archive verified: runtime assets included, dev/test/agent artifacts excluded."

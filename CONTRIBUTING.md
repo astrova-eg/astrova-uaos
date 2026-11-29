@@ -1,166 +1,77 @@
 # Contributing to Universal Agent Operating System (UAOS)
 
-First of all, thank you for considering contributing to **UAOS**! We welcome contributions from developers, AI engineers, and security researchers worldwide.
-
-UAOS is governed by strict institutional engineering standards and mathematical invariants. To ensure reliability, security, and deterministic execution across enterprise PHP and Laravel environments, all contributions must adhere to the standards outlined in this document.
-
----
-
-## 📑 Table of Contents
-
-- [Code of Conduct](#code-of-conduct)
-- [Constitutional Invariants (Non-Negotiable)](#constitutional-invariants-non-negotiable)
-- [How Can I Contribute?](#how-can-i-contribute)
-  - [Reporting Bugs](#reporting-bugs)
-  - [Suggesting Enhancements](#suggesting-enhancements)
-  - [Contributing a New Agent](#contributing-a-new-agent)
-  - [Contributing a New Canonical Skill](#contributing-a-new-canonical-skill)
-  - [Contributing an IDE/Platform Adapter](#contributing-an-ideplatform-adapter)
-- [Local Development Setup](#local-development-setup)
-- [Running Automated Tests](#running-automated-tests)
-- [Pull Request & Review Workflow](#pull-request--review-workflow)
-- [Commit Message Conventions](#commit-message-conventions)
-- [Governance & Stewardship](#governance--stewardship)
+Thank you for contributing to **UAOS**, maintained by **Astrova** (`https://www.astrova.online`). All contributions must preserve UAOS's architectural isolation, security boundaries, and deterministic verification guarantees.
 
 ---
 
 ## Code of Conduct
 
-This project is governed by the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md). By participating in UAOS development, you are expected to uphold this code. Please report unacceptable behavior directly to [hossam.mohammed2985@gmail.com](mailto:hossam.mohammed2985@gmail.com).
+This repository follows the [Code of Conduct](CODE_OF_CONDUCT.md). Report violations privately to [dev@astrova.online](mailto:dev@astrova.online).
 
 ---
 
-## Constitutional Invariants (Non-Negotiable)
+## Non-Negotiable Engineering Standards
 
-Every contribution must strictly comply with the **5 Constitutional Invariants** enforced by the UAOS `ToolGateway`:
+Every contribution is verified against UAOS's core governance and security rules:
 
-1. **Invariant 1 — Path Confinement:** No code may access, read, or mutate paths outside the host application root. Directory traversal (`../`) and symlink escapes are strictly forbidden.
-2. **Invariant 2 — Zero Vendor & Core Pollution:** Never modify files inside `vendor/`, `composer.lock`, or Laravel/PHP runtime core files.
-3. **Invariant 3 — Shell Command Sanitization:** No unverified shell commands, background daemons, or dangerous commands (`rm -rf`, raw database drops).
-4. **Invariant 4 — Zero Placeholder Implementations:** Placeholder code (e.g., `// TODO: implement later`, empty dummy functions, mock production classes) is strictly rejected. All code must be complete, functional, and verifiable.
-5. **Invariant 5 — Gate 4 Cryptographic Clearance:** Any tool, adapter, or agent that performs state mutation must integrate with the Gate 4 HMAC-SHA256 clearance engine.
-
----
-
-## How Can I Contribute?
-
-### Reporting Bugs
-If you discover an unexpected error, unexpected tool behavior, or runtime crash:
-1. Ensure the bug has not already been reported by searching [GitHub Issues](https://github.com/astrova-eg/UAOS/issues).
-2. Open a new issue using the **Bug Report** template.
-3. Include your exact PHP version, operating system, Laravel version (if applicable), and minimal reproduction steps.
-4. If the bug relates to a security vulnerability, **do not** open a public issue. Follow our [Security Policy](SECURITY.md).
-
-### Contributing a New Agent
-UAOS organizes capabilities into 14 functional departments (Dept A through Dept N). When contributing a new specialized agent:
-1. Identify the appropriate department (e.g., Dept D for Laravel/PHP, Dept E for Database, Dept F for Security).
-2. Author the agent specification in `.agents/agents/<department_code>/<agent-name>.md`.
-3. Provide complete Frontmatter metadata:
-   - `id`: Unique agent identifier (e.g., `SEC-NEW-01`).
-   - `department`: Functional division.
-   - `role`: Clear 2–5 word description.
-   - `skills`: Whitelist of canonical skills used.
-   - `clearance_level`: Gate 0 / Gate 4 clearance requirements.
-4. Ensure the system prompt enforces Invariants 1–5 and deterministic output.
-
-### Contributing a New Canonical Skill
-Skills reside in `.agents/skills/<skill-name>/SKILL.md`:
-1. Focus on a single engineering domain (e.g., `redis-cluster-caching`, `grpc-service-contracts`).
-2. Provide explicit step-by-step instructions, negative constraints (what NOT to do), and verifiable acceptance criteria.
-3. Include real, enterprise-grade PHP/Laravel examples—no placeholders.
-
-### Contributing an IDE/Platform Adapter
-Adapters reside in `src/Adapters/` and implement `AdapterInterface`:
-1. Extend `AbstractAdapter`.
-2. Map agent definitions and system instructions to the IDE's native format (e.g., `.sublime/`, `.fleet/`, or webhooks).
-3. Add a corresponding test under `tests/Adapters/`.
+1. **Path Confinement (`PathValidator` / `PathPolicyClassifier`):** Tooling and runtime file access remain confined within the target project root under `ABSOLUTE_DENY > GATE4_FILE_SENSITIVE > WORKSPACE_WRITABLE` precedence. `.agent-os/.secrets/`, `.agent-os/state/`, `.agent-os/audit/`, `.git/`, `vendor/`, `node_modules/`, and lockfiles are denied unconditionally.
+2. **Laravel Dev-Only & Host Immutability:** UAOS must stay strictly in Composer `require-dev` (`UniversalAgentOSServiceProvider` activates only for non-production console runs via `DevConsoleRegistrar`). Never mutate host `vendor/` or create production-runtime coupling.
+3. **Allowlisted Non-Shell Execution:** `CommandPolicyValidator` and `ProcessRunner` forbid shell interpolation (`cmd`, `powershell`, `bash`, `curl`, etc.) and pin trusted executable SHA-256 checksums before spawn.
+4. **Zero Placeholders & Strict 150-Line Ceiling:** Files across `src/`, `bin/`, and `verification/` must not exceed **150 physical lines** (`PhysicalLineCounter` / `GovernanceRuleChecker`) unless covered by a valid Ed25519-signed entry in `resources/governance/file-size-exceptions.json`. Placeholder implementations fail `PreWriteContentGuard`.
+5. **Cryptographic Governance & Outbox Durability:** Stage `10+` and mutating operations require external **Ed25519 Gate 4** clearance (`Gate4Verifier` + `PersistentNonceStore`), trust-anchor verification (`AuditTrustAnchorInterface`), and Gate 5 closure (`Gate5ClosureEvaluator`).
 
 ---
 
-## Local Development Setup
+## Reporting Bugs & Suggesting Features
 
-### Prerequisites
-* PHP `^8.2 || ^8.3 || ^8.4`
-* Composer 2.x
-* Required extensions: `ext-json`, `ext-hash`, `ext-mbstring`
-* Recommended extensions: `ext-pdo_sqlite`, `ext-curl`
-
-### Steps
-1. Fork the repository on GitHub: [https://github.com/astrova-eg/UAOS](https://github.com/astrova-eg/UAOS).
-2. Clone your fork locally:
-   ```bash
-   git clone https://github.com/<your-username>/UAOS.git
-   cd UAOS
-   ```
-3. Install dependencies:
-   ```bash
-   composer install
-   ```
-4. Verify the test suite:
-   ```bash
-   php tests/run-all-tests.php
-   ```
+- **Bugs & Feature Requests:** Search existing [Issues](https://github.com/astrova-eg/astrova-uaos/issues) first, then open an issue using the structured templates.
+- **Security Vulnerabilities:** **Never** file a public issue. Follow [SECURITY.md](SECURITY.md) cleanly.
 
 ---
 
-## Running Automated Tests
+## Development Setup & Test Execution
 
-UAOS enforces 100% test pass rate across all 1,219 assertions. Before opening a Pull Request, run the automated test suite:
+### Supported Prerequisites (Validated Runtime)
 
-```bash
+- **OS:** Windows `x64` (native local runtime with `bin/win32/` helpers); clean-room Linux/Docker Gate 6 support is deferred.
+- **PHP:** `>= 8.2` (`8.2`, `8.3` tested)
+- **Required Extensions:** `ext-json`, `ext-hash`, `ext-mbstring`, `ext-sodium`, `ext-pdo_sqlite`, `ext-intl`, `ext-curl`
+- **Composer:** `2.x`
+
+### Local Workflow
+
+```powershell
+git clone https://github.com/astrova-eg/astrova-uaos.git
+cd astrova-uaos
+composer install --no-interaction
+composer validate --strict --no-interaction
 php tests/run-all-tests.php
 ```
 
-If you added new PHP code in `src/`, you must provide automated test coverage in `tests/`:
-* **Unit Tests:** `tests/Unit/`
-* **Security & Invariants:** `tests/Security/`
-* **Adapters & MCP:** `tests/Adapters/` or `tests/Mcp/`
-* **Features:** `tests/Feature/`
+Every PR modifying `src/`, `bin/`, `resources/`, or `verification/` must keep:
+- **100% test pass rate** in `php tests/run-all-tests.php` (`5,678` assertions across Unit, Integration, Security, Assurance, Adapters, MCP, and Feature suites, `0` skipped)
+- **Zero files exceeding 150 physical lines** across `src/`, `bin/`, and `verification/`
+- **Valid Composer manifest** (`composer validate --strict --no-interaction`)
 
 ---
 
-## Pull Request & Review Workflow
+## Adding Agents, Skills, or Adapters
 
-1. Create a descriptive feature branch from `main`:
-   ```bash
-   git checkout -b feat/add-graphql-agent
-   ```
-2. Commit your changes following [Conventional Commits](#commit-message-conventions).
-3. Ensure all tests pass with zero failures:
-   ```bash
-   php tests/run-all-tests.php
-   ```
-4. Push your branch to your fork:
-   ```bash
-   git push origin feat/add-graphql-agent
-   ```
-5. Open a Pull Request to `astrova-eg/UAOS:main`.
-6. Complete the mandatory PR checklist.
-7. An **Astrova Agency** core maintainer and independent reviewer will review your submission.
+- **Agents & Departments:** Specs reside under `resources/agents/<department_folder>/` and are indexed in `resources/registry/agent-registry.json` (`14` departments, `112` agents).
+- **Skills:** Standards live under `resources/skills/*.md` and are SHA-256 indexed in `resources/registry/skill-registry.json` (`23` skills).
+- **Platform Adapters:** Implement `UniversalAgentOS\Contracts\AdapterInterface` (extending `AbstractAdapter`) in `src/Adapters/` and register with `AdapterRegistry`, accompanied by tests under `tests/Unit/Adapters/` or `tests/Adapters/`.
+- **LLM Drivers (Optional Integration):** Implement `UniversalAgentOS\Contracts\LlmDriverAdapterInterface` under `src/Llm/Adapters/` and register safely via `HttpLlmProvider` without making LLM configuration mandatory for non-LLM workflows.
 
 ---
 
-## Commit Message Conventions
+## Commit & Pull Request Guidelines
 
-We adhere to [Conventional Commits 1.0.0](https://www.conventionalcommits.org/):
-
-```
-<type>(<scope>): <short description>
-```
-
-### Types:
-* `feat`: A new agent, skill, adapter, or runtime capability.
-* `fix`: A bug fix or error mitigation.
-* `docs`: Documentation updates or additions to ADRs.
-* `test`: Adding or updating test suites.
-* `refactor`: Code changes that neither fix a bug nor add a feature.
-* `perf`: Performance optimization.
-* `sec`: Cryptographic, Gate 4, or Tool Gateway security enhancements.
+- Follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat(scope): ...`, `fix(scope): ...`, `docs(...): ...`, `sec(...): ...`, `chore(release): ...`).
+- Open Pull Requests against `astrova-eg/astrova-uaos` (`main`), complete the PR checklist cleanly, and never commit `.agent-os/` local runtime state, SQLite databases, `.env` secrets, or private keys.
 
 ---
 
-## Governance & Stewardship
+## Contact
 
-UAOS is maintained and governed by **Astrova Agency**. While UAOS is an open-source framework, all code merges, releases, and architectural directions are overseen by the core engineering stewardship team to ensure mathematical integrity, zero runtime regression, and strict enterprise security.
-
-Thank you for contributing to the future of governed autonomous engineering!
+- **Publisher:** Astrova — [https://www.astrova.online](https://www.astrova.online)
+- **Developer Contact:** [dev@astrova.online](mailto:dev@astrova.online) | [WhatsApp](https://wa.me/201067357431)

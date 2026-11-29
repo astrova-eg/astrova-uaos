@@ -1,25 +1,17 @@
-## Description of Contribution
-<!-- Provide a clear summary of what this Pull Request introduces, fixes, or optimizes. -->
+## Summary
+<!-- Concise description of what this PR changes and why. -->
 
-## Type of Change
-- [ ] New Specialized Agent (Department: _________)
-- [ ] New Canonical Skill (`.agents/skills/`)
-- [ ] New IDE / Platform Adapter (`src/Adapters/`)
-- [ ] Runtime or Core Optimization (`src/`)
-- [ ] Security Enhancement (Gate 4 / Tool Gateway / RDEI)
-- [ ] Test Suite Addition (`tests/`)
-- [ ] Documentation / ADR Update (`docs/`)
+## Change Scope
+- [ ] Core Runtime / CLI / MCP (`src/Runtime/`, `src/Mcp/`, `bin/`)
+- [ ] Governance / Security / Cryptographic Controls (`src/Governance/`, `src/Security/`)
+- [ ] Verification / Persistence / RDEI (`src/Verification/`, `src/Persistence/`, `src/Research/`)
+- [ ] Optional Laravel / IDE / LLM Adapters (`src/Laravel/`, `src/Adapters/`, `src/Llm/`)
+- [ ] Documentation / Release / CI (`README.md`, `docs/`, `.github/`)
+- [ ] Automated Tests (`tests/`, `verification/`)
 
-## Verification & Invariant Compliance
-Please confirm that your submission satisfies all architectural requirements:
-
-- [ ] **Tests Passed:** I have executed `php tests/run-all-tests.php` and verified that all 1,219+ assertions pass without errors.
-- [ ] **New Tests Added:** Appropriate automated unit/feature tests have been included for new code.
-- [ ] **Invariant 1 (Path Confinement):** No operations access or mutate paths outside the host application directory.
-- [ ] **Invariant 2 (Vendor Immutability):** No modifications have been made to `vendor/`, `composer.lock`, or framework internals.
-- [ ] **Invariant 3 (Command Sanitization):** No unsafe or arbitrary shell commands have been introduced.
-- [ ] **Invariant 4 (Authenticity):** The code contains zero placeholder comments (`// TODO`), dummy stubs, or mock production implementations.
-- [ ] **Invariant 5 (Gate 4 Clearance):** Any destructive/mutating actions adhere to the Gate 4 HMAC clearance protocol.
-
-## Related Issues
-<!-- Link any related issue: Fixes #123 -->
+## Verification & Governance Checklist
+- [ ] **Automated Test Suite:** `php tests/run-all-tests.php` passed with 0 failures and 0 skipped assertions (`5,678+` assertions baseline).
+- [ ] **Composer Validation:** `composer validate --strict --no-interaction` passed.
+- [ ] **150-Line Ceiling:** Verified all executable files in `src/`, `bin/`, and `verification/` are `<= 150` physical lines (or carry a valid signed exception).
+- [ ] **Zero Placeholders & Isolation:** No `// TODO` stubs, leaked credentials, `.agent-os/` runtime state, or Laravel production coupling (`require-dev` only).
+- [ ] **Governance Controls Intact:** Stage `10+` and mutating operations still enforce Ed25519 Gate 4, `AuditTrustAnchorInterface`, and Gate 5 closure; non-LLM workflows remain functional without API keys.
